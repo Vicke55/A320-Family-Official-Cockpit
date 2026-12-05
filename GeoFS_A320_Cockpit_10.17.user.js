@@ -34,7 +34,7 @@
   // coordinates, ss is the panel size, tilt/yaw turn the panel.
   // Child parts sit in the cockpit frame, which is turned -90 degrees around Z compared with the world,
   // so a model point (x, y, z) becomes the part position (z, x, y) * cs, and a panel needs yaw +90 to face the pilot.
-  var DEFAULT_SCREENS = { on: true, ss: 0.2, extraSs: 0.13, cs: 3.3, tilt: 16, yaw: 270, pfd1: [-0.134, 0.087, 0.435], pfd2: [0.127, 0.087, 0.435], nav1: [-0.092, 0.1, 0.46], eng: [-0.017, 0.1, 0.46], nav2: [0.054, 0.1, 0.46], nav1Rotation: [16, 0, 270], engRotation: [16, 0, 270], nav2Rotation: [16, 0, 270], nav1Size: 0.18, engSize: 0.19, nav2Size: 0.13 };
+  var DEFAULT_SCREENS = { on: true, ss: 0.2, extraSs: 0.13, cs: 3.3, tilt: 16, yaw: 270, pfd1: [-0.134, 0.087, 0.435], pfd2: [0.127, 0.087, 0.435], nav1: [-0.092, 0.1, 0.46], eng: [-0.017, 0.1, 0.46], nav2: [0.054, 0.1, 0.46], nav1Rotation: [16, 0, 270], engRotation: [16, 0, 270], nav2Rotation: [16, 0, 270], nav1Size: 0.18, engSize: 0.19, nav2Size: 0.18 };
   // EFB placement uses the same model coordinates as the cockpit labeler. Adjust it live from the EFB.
   var DEFAULT_EFB = { on: true, position: [-0.2, 0.128, 0.57], rotation: [15, 3, 200], scale: 0.17 };
   // Throttle and flap levers are generated here (the model has none). Positions are model coordinates of the pivot.
