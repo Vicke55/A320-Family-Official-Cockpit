@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         GeoFS A320 Cockpit (WIP) 9
+// @name         GeoFS A320 Cockpit (Official) 10.17
 // @namespace    https://github.com/
-// @version      9
-// @description  Replaces the cockpit of the community A320 Aircafts in GeoFS with the "A320 Cockpit 2" model.
+// @version      10.17
+// @description  GeoFS A320 Cockpit 2 with all cockpit settings controlled through the EFB.
 // @match        https://beta.geo-fs.com/geofs.php?a=22*
 // @grant        none
 // @run-at       document-start
@@ -20,6 +20,7 @@
 
   var MODEL_URL = 'https://sketchfab.com/3d-models/a320-cockpit-2-5fb0c671a91042c1a9d8f2cf3e2df021';
   var LICENSE_URL = 'https://creativecommons.org/licenses/by/4.0/';
+  var SCRIPT_VERSION = '10.17';
   var CREATOR = 'davidmarton1987';
   var CREATOR_URL = 'https://sketchfab.com/davidmarton1987';
   var CREDIT = 'Cockpit model "A320 Cockpit 2" by ' + CREATOR + ', licensed under CC BY 4.0. Changes: animations, instrument screens, levers, lights and sound added for GeoFS.';
@@ -33,11 +34,13 @@
   // coordinates, ss is the panel size, tilt/yaw turn the panel.
   // Child parts sit in the cockpit frame, which is turned -90 degrees around Z compared with the world,
   // so a model point (x, y, z) becomes the part position (z, x, y) * cs, and a panel needs yaw +90 to face the pilot.
-  var DEFAULT_SCREENS = { on: true, ss: 0.2, cs: 3.3, tilt: 16, yaw: 270, pfd1: [-0.134, 0.087, 0.435], pfd2: [0.127, 0.087, 0.435] };
+  var DEFAULT_SCREENS = { on: true, ss: 0.2, extraSs: 0.13, cs: 3.3, tilt: 16, yaw: 270, pfd1: [-0.134, 0.087, 0.435], pfd2: [0.127, 0.087, 0.435], nav1: [-0.092, 0.1, 0.46], eng: [-0.017, 0.1, 0.46], nav2: [0.054, 0.1, 0.46], nav1Rotation: [16, 0, 270], engRotation: [16, 0, 270], nav2Rotation: [16, 0, 270], nav1Size: 0.18, engSize: 0.19, nav2Size: 0.13 };
+  // EFB placement uses the same model coordinates as the cockpit labeler. Adjust it live from the EFB.
+  var DEFAULT_EFB = { on: true, position: [-0.2, 0.128, 0.57], rotation: [15, 3, 200], scale: 0.17 };
   // Throttle and flap levers are generated here (the model has none). Positions are model coordinates of the pivot.
   var DEFAULT_LEVERS = { on: true, ls: 0.3, lrot: [0, 0, 0], thrL: [-0.011, -0.012, 0.5256], thrR: [0.011, -0.012, 0.5256], flaps: [0.040, -0.010, 0.545], thrAngle: 40, thrIdle: 8, flapStep: 12 };
   // Two ceiling spotlights in model coordinates, both aiming at "aim". i: strength, r: reach.
-  var DEFAULT_LIGHTS = { on: true, i: 1, r: 3.75, l1: [-0.03, -0.84, 0.62], l2: [0.12, 0.31, 0.62], aim: [0.04, 0.03, 0.5] };
+  var DEFAULT_LIGHTS = { on: false, i: 1, r: 3.75, l1: [-0.03, -0.84, 0.62], l2: [0.12, 0.31, 0.62], aim: [0.04, 0.03, 0.5] };
   var DEFAULT_SOUND = { on: true, cutoff: 1800, vol: 0.9, wind: 0.6, ac: 0.6, rumble: 3 };
 
   function lsGet(k) { try { var s = localStorage.getItem('a320cp-' + k); return s ? JSON.parse(s) : null; } catch (e) { return null; } }
@@ -49,17 +52,33 @@
     return o;
   }
 
+  function loadScreenSettings() {
+    var current = lsGet('screens17');
+    if (current) return merge(DEFAULT_SCREENS, current);
+    // Migrate only the PFD/general settings from 10.16. The three new displays use
+    // the official 10.17 calibration unless the user has already saved 10.17 values.
+    var old = lsGet('screens2') || {}, migrated = {};
+    ['on', 'ss', 'cs', 'tilt', 'yaw', 'pfd1', 'pfd2'].forEach(function (k) {
+      if (Object.prototype.hasOwnProperty.call(old, k) && old[k] !== undefined) migrated[k] = old[k];
+    });
+    return merge(DEFAULT_SCREENS, migrated);
+  }
+
   var state = {
     url: null,
     ids: DEFAULT_IDS.concat((lsGet('ids') || []).filter(function (x) { return DEFAULT_IDS.indexOf(x) === -1; })),
     tune: merge(DEFAULT_TUNE, lsGet('tune2')),
-    screens: merge(DEFAULT_SCREENS, lsGet('screens2')),
+    screens: loadScreenSettings(),
+    efb: merge(DEFAULT_EFB, lsGet('efb11')),
     levers: merge(DEFAULT_LEVERS, lsGet('levers2')),
     lights: merge(DEFAULT_LIGHTS, lsGet('lights10')),
     sound: merge(DEFAULT_SOUND, lsGet('sound')),
-    loaded: false, pickLog: false
+    loaded: false, pickLog: false, showOutside: false, reloadOnExit: false, lastMode: null, lastReload: 0
   };
-  function saveOpts() { lsSet('tune2', state.tune); lsSet('screens2', state.screens); lsSet('levers2', state.levers); lsSet('lights10', state.lights); lsSet('sound', state.sound); }
+  function saveOpts() { lsSet('tune2', state.tune); lsSet('screens17', state.screens); lsSet('efb11', state.efb); lsSet('levers2', state.levers); lsSet('lights10', state.lights); lsSet('sound', state.sound); }
+  // Every script/game start begins with cockpit lighting OFF; keep the other saved light settings.
+  state.lights.on = false;
+  saveOpts();
   function rad(d) { return d * Math.PI / 180; }
 
   // ---------- audio: muffle GeoFS sound in the cockpit and add cabin ambience ----------
@@ -130,10 +149,285 @@
   }
   // Model point (x, y, z) -> part coordinates inside the cockpit frame.
   function partPos(p) { var k = state.screens.cs; return [p[2] * k, p[0] * k, p[1] * k]; }
-  var SCREEN_NAMES = ['a320PFD1', 'a320PFD2'];
-  function screenOver(p) {
-    var s = state.screens;
-    return { parent: 'cockpit', type: 'none', position: partPos(p), rotation: [s.tilt, 0, s.yaw], scale: [s.ss, s.ss, s.ss] };
+  var PFD_SCREEN_NAMES = ['a320PFD1', 'a320PFD2'];
+  var EXTRA_SCREEN_NAMES = ['a320NAV1', 'a320ENG', 'a320NAV2'];
+  var SCREEN_NAMES = PFD_SCREEN_NAMES.concat(EXTRA_SCREEN_NAMES);
+  var EFB_NAME = 'a320EFB';
+
+  // GeoFS creates renderer instances from the renderer name stored in the included part.
+  // Clone the built-in PFD include so its canvas lifecycle remains GeoFS-managed, but register
+  // our own renderer and replace the renderer name without modifying the original PFD include.
+  function registerEfbRenderer() {
+    if (!window.instruments || !instruments.renderers || !geofs.includes || !geofs.includes['3d-AirbusPFD']) return false;
+    instruments.renderers.A320EFB = renderEfb;
+    var cloned = $.extend(true, [], geofs.includes['3d-AirbusPFD']);
+    function replaceRenderer(o) {
+      if (!o || typeof o !== 'object') return;
+      Object.keys(o).forEach(function (k) {
+        if (o[k] === 'PFDAirbus') o[k] = 'A320EFB';
+        else if (o[k] && typeof o[k] === 'object') replaceRenderer(o[k]);
+      });
+    }
+    replaceRenderer(cloned);
+    geofs.includes['3d-A320EFB'] = cloned;
+    return true;
+  }
+
+  // Register three independent GeoFS-managed displays. Each gets its own renderer name and canvas:
+  // NAV 1 and NAV 2 use GeoFS's native ND renderer; ENG uses GeoFS's native ECAM N1 renderer.
+  // The physical glassPanel model and its child parts are cloned from the built-in Airbus PFD include.
+  function registerExtraDisplayIncludes() {
+    if (!window.instruments || !instruments.renderers || !instruments.ND || !instruments.ND.render ||
+        !instruments.ECAM || !instruments.ECAM.render || !geofs.includes || !geofs.includes['3d-AirbusPFD']) return false;
+
+    function makeDisplay(name, renderFn, rendererOptions) {
+      instruments.renderers[name] = renderFn;
+      var cloned = $.extend(true, [], geofs.includes['3d-AirbusPFD']);
+      var found = false;
+      function walk(o) {
+        if (!o || typeof o !== 'object') return;
+        Object.keys(o).forEach(function (k) {
+          var v = o[k];
+          if (k === 'renderer' && v && typeof v === 'object' && v.name === 'PFDAirbus') {
+            o[k] = Object.assign({}, v, { name: name, width: 512, height: 512, exportable: true }, rendererOptions);
+            found = true;
+          } else if (v && typeof v === 'object') walk(v);
+        });
+      }
+      walk(cloned);
+      if (!found) { log('could not find PFD renderer definition in include for', name); return false; }
+      geofs.includes['3d-' + name] = cloned;
+      return true;
+    }
+
+    var ok1 = makeDisplay('A320NAV1', function (t) { instruments.ND.render(t); }, { style: 'airbus' });
+    var ok2 = makeDisplay('A320ENG', function (t) { instruments.ECAM.render(t); }, { primary: 'N1', engines: 2 });
+    var ok3 = makeDisplay('A320NAV2', function (t) { instruments.ND.render(t); }, { style: 'airbus' });
+    return ok1 && ok2 && ok3;
+  }
+
+  // EFB v10.17: all cockpit setup controls are operated directly on the physical EFB display.
+  var efbUi = { page: 'home', selectedDisplay: 'nav1' };
+  var efbCalibration = { installed: false, dragging: null };
+  function roundedRect(ctx, x, y, w, h, r, fill, stroke) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath(); ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r); ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h); ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r); ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.stroke(); }
+  }
+  function efbButton(ctx, x, y, w, h, label, active) {
+    roundedRect(ctx, x, y, w, h, 8, active ? '#245b49' : '#263943', '#54717e');
+    ctx.fillStyle = '#f1f6f8'; ctx.font = 'bold 16px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + w / 2, y + h / 2);
+    ctx.textBaseline = 'alphabetic';
+  }
+  function efbSlider(ctx, label, y, value, min, max) {
+    var x1 = 52, x2 = 460, t = Math.max(0, Math.min(1, (value - min) / (max - min)));
+    ctx.textAlign = 'left'; ctx.fillStyle = '#e5edf2'; ctx.font = 'bold 17px sans-serif'; ctx.fillText(label, 28, y - 18);
+    ctx.textAlign = 'right'; ctx.fillStyle = '#9edbbd'; ctx.font = '16px sans-serif'; ctx.fillText(Number(value).toFixed(2), 484, y - 18);
+    roundedRect(ctx, x1, y - 5, x2 - x1, 10, 5, '#40545f');
+    roundedRect(ctx, x1, y - 5, (x2 - x1) * t, 10, 5, '#6bc99b');
+    ctx.beginPath(); ctx.arc(x1 + (x2 - x1) * t, y, 12, 0, Math.PI * 2); ctx.fillStyle = '#edf6f4'; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = '#6bc99b'; ctx.stroke();
+  }
+  function efbHeader(ctx, title) {
+    ctx.fillStyle = '#1c2a34'; ctx.fillRect(0, 0, 512, 64);
+    ctx.fillStyle = '#e8f1f5'; ctx.font = 'bold 30px sans-serif'; ctx.textAlign = 'left'; ctx.fillText('EFB', 22, 39);
+    ctx.fillStyle = '#9fb3bd'; ctx.font = 'bold 15px sans-serif'; ctx.textAlign = 'right'; ctx.fillText(title, 490, 38);
+  }
+  function efbFormat(v, digits) { return Number(v).toFixed(digits); }
+  function efbDrawAdjustPage(ctx, title, obj, posKey, rotKey, sizeKey, selected) {
+    efbHeader(ctx, title);
+    efbButton(ctx, 18, 76, 86, 34, 'BACK', false);
+    if (selected) {
+      efbButton(ctx, 118, 76, 92, 34, 'NAV 1', selected === 'nav1');
+      efbButton(ctx, 216, 76, 92, 34, 'ENG', selected === 'eng');
+      efbButton(ctx, 314, 76, 92, 34, 'NAV 2', selected === 'nav2');
+    }
+    efbButton(ctx, 420, 76, 74, 34, 'RESET', false);
+    var rows = [
+      { label: 'POSITION X', value: obj[posKey][0], digits: 3 },
+      { label: 'POSITION Y', value: obj[posKey][1], digits: 3 },
+      { label: 'POSITION Z', value: obj[posKey][2], digits: 3 },
+      { label: 'ROTATION X', value: obj[rotKey][0], digits: 0, suffix: '°' },
+      { label: 'ROTATION Y', value: obj[rotKey][1], digits: 0, suffix: '°' },
+      { label: 'ROTATION Z', value: obj[rotKey][2], digits: 0, suffix: '°' },
+      { label: 'SIZE', value: obj[sizeKey], digits: 2 }
+    ];
+    rows.forEach(function (r, i) {
+      var y = 132 + i * 49;
+      if (i % 2 === 0) { ctx.fillStyle = 'rgba(255,255,255,.035)'; ctx.fillRect(16, y - 5, 480, 43); }
+      ctx.textAlign = 'left'; ctx.fillStyle = '#dce7ec'; ctx.font = 'bold 15px sans-serif'; ctx.fillText(r.label, 26, y + 21);
+      ctx.textAlign = 'center'; ctx.fillStyle = '#9edbbd'; ctx.font = '17px monospace';
+      ctx.fillText(efbFormat(r.value, r.digits) + (r.suffix || ''), 270, y + 21);
+      efbButton(ctx, 348, y, 52, 34, '−', false);
+      efbButton(ctx, 430, y, 52, 34, '+', false);
+    });
+    ctx.textAlign = 'center'; ctx.fillStyle = '#8fa8b6'; ctx.font = '12px sans-serif';
+    ctx.fillText('Tap − / + to adjust. Position: model coordinates · Rotation: degrees', 256, 490);
+  }
+  function renderEfb(part) {
+    var api = part && part.canvasAPI, ctx = api && api.context;
+    if (!ctx) return;
+    var w = api.width || (api.canvas && api.canvas.width) || 512;
+    var h = api.height || (api.canvas && api.canvas.height) || 512;
+    api.clear('#101820');
+    ctx.save(); ctx.fillStyle = '#101820'; ctx.fillRect(0, 0, w, h);
+    if (efbUi.page === 'home') {
+      efbHeader(ctx, 'COCKPIT CONTROL');
+      efbButton(ctx, 22, 82, 224, 82, 'COCKPIT LIGHTS  ' + (state.lights.on ? 'ON' : 'OFF'), state.lights.on);
+      efbButton(ctx, 266, 82, 224, 82, 'COCKPIT SOUNDS  ' + (state.sound.on ? 'ON' : 'OFF'), state.sound.on);
+      efbButton(ctx, 22, 176, 224, 42, 'DISPLAY SETUP', false);
+      efbButton(ctx, 266, 176, 224, 42, 'EFB POSITION / SIZE', false);
+      efbSlider(ctx, 'LIGHT INTENSITY', 278, state.lights.i, 0.1, 3);
+      efbSlider(ctx, 'SOUND VOLUME', 390, state.sound.vol, 0, 1.5);
+      ctx.textAlign = 'left'; ctx.fillStyle = '#e5edf2'; ctx.font = '10px sans-serif';
+      var cx = 26;
+      function credit(text, x, y, linked) {
+        ctx.fillStyle = linked ? '#62aaff' : '#e5edf2'; ctx.fillText(text, x, y);
+        var width = ctx.measureText(text).width;
+        if (linked) { ctx.beginPath(); ctx.moveTo(x, y + 2); ctx.lineTo(x + width, y + 2); ctx.lineWidth = 0.8; ctx.strokeStyle = '#62aaff'; ctx.stroke(); }
+        return x + width;
+      }
+      cx = credit('Cockpit model "A320 Cockpit 2" by ', cx, 458, false);
+      cx = credit('davidmarton1987', cx, 458, true);
+      cx = credit(' (', cx, 458, false); cx = credit('Sketchfab', cx, 458, true); credit('),', cx, 458, false);
+      cx = credit('licensed under ', 26, 472, false); cx = credit('CC BY 4.0', cx, 472, true);
+      credit('. Changes: animations, instruments,', cx, 472, false);
+      ctx.fillStyle = '#e5edf2'; ctx.fillText('screens, levers, lights and sound added for GeoFS.', 26, 486);
+    } else if (efbUi.page === 'displays') {
+      var keys = { nav1: ['nav1', 'nav1Rotation', 'nav1Size'], eng: ['eng', 'engRotation', 'engSize'], nav2: ['nav2', 'nav2Rotation', 'nav2Size'] };
+      var cfg = keys[efbUi.selectedDisplay] || keys.nav1;
+      efbDrawAdjustPage(ctx, 'DISPLAY SETUP', state.screens, cfg[0], cfg[1], cfg[2], efbUi.selectedDisplay);
+    } else if (efbUi.page === 'efb') {
+      efbDrawAdjustPage(ctx, 'EFB POSITION / SIZE', state.efb, 'position', 'rotation', 'scale', null);
+    }
+    ctx.restore();
+  }
+  function efbCanvasToLocal(x, y) {
+    // Affine calibration derived from the previously calibrated EFB touch controls.
+    return { x: 0.00097100557 * x - 0.00006658462 * y - 0.240555876, z: -0.00002093879 * x - 0.00096798818 * y + 0.255683585 };
+  }
+  function efbLocalToCanvas(local) {
+    var a = 0.00097100557, b = -0.00006658462, c = -0.00002093879, d = -0.00096798818;
+    var u = local.x + 0.240555876, v = local.z - 0.255683585, det = a * d - b * c;
+    return { x: (u * d - b * v) / det, y: (a * v - u * c) / det };
+  }
+  function efbHit(pt, x, y, w, h) { return pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h; }
+  function efbSetSlider(which, local) {
+    var pt = efbLocalToCanvas(local), t = Math.max(0, Math.min(1, (pt.x - 52) / 408));
+    if (which === 'brightness') { state.lights.i = 0.1 + t * 2.9; updateLights(); }
+    else { state.sound.vol = t * 1.5; saveOpts(); }
+    var inst = window.geofs && geofs.aircraft && geofs.aircraft.instance, part = inst && inst.parts && inst.parts[EFB_NAME];
+    if (part) renderEfb(part);
+  }
+  function efbAdjustValue(page, display, row, direction) {
+    var step = row < 3 ? 0.001 : (row < 6 ? 1 : 0.01);
+    if (page === 'displays') {
+      var cfg = { nav1: ['nav1', 'nav1Rotation', 'nav1Size'], eng: ['eng', 'engRotation', 'engSize'], nav2: ['nav2', 'nav2Rotation', 'nav2Size'] }[display];
+      if (!cfg) return;
+      if (row < 3) state.screens[cfg[0]][row] += direction * step;
+      else if (row < 6) state.screens[cfg[1]][row - 3] += direction * step;
+      else state.screens[cfg[2]] = Math.max(0.02, state.screens[cfg[2]] + direction * step);
+    } else {
+      if (row < 3) state.efb.position[row] += direction * step;
+      else if (row < 6) state.efb.rotation[row - 3] += direction * step;
+      else state.efb.scale = Math.max(0.02, state.efb.scale + direction * step);
+    }
+    saveOpts(); applyScreens();
+  }
+  function efbResetPage() {
+    if (efbUi.page === 'displays') {
+      var k = efbUi.selectedDisplay;
+      state.screens[k] = DEFAULT_SCREENS[k].slice();
+      state.screens[k + 'Rotation'] = DEFAULT_SCREENS[k + 'Rotation'].slice();
+      state.screens[k + 'Size'] = DEFAULT_SCREENS[k + 'Size'];
+    } else if (efbUi.page === 'efb') {
+      state.efb.position = DEFAULT_EFB.position.slice();
+      state.efb.rotation = DEFAULT_EFB.rotation.slice();
+      state.efb.scale = DEFAULT_EFB.scale;
+    }
+    saveOpts(); applyScreens();
+  }
+  function efbLocalFromEvent(ev, scene, model) {
+    var screenPos = new Cesium.Cartesian2(ev.clientX, ev.clientY);
+    var picked = scene.pick(screenPos);
+    if (!picked || picked.primitive !== model) return null;
+    var world = scene.pickPosition(screenPos);
+    if (!world || !model.modelMatrix) return null;
+    var inverse = Cesium.Matrix4.inverse(model.modelMatrix, new Cesium.Matrix4());
+    var local = Cesium.Matrix4.multiplyByPoint(inverse, world, new Cesium.Cartesian3());
+    return { x: local.x, y: local.y, z: local.z };
+  }
+  function efbPointerLocal(ev) {
+    var inst = window.geofs && geofs.aircraft && geofs.aircraft.instance;
+    var part = inst && inst.parts && inst.parts[EFB_NAME];
+    var model = part && part['3dmodel'] && part['3dmodel']._model;
+    var scene = window.geofs && geofs.api && geofs.api.viewer && geofs.api.viewer.scene;
+    if (!model || !scene || !scene.pickPositionSupported) return null;
+    var local = efbLocalFromEvent(ev, scene, model);
+    return local ? { local: local, part: part } : null;
+  }
+  function efbHandleTap(hit, ev) {
+    var pt = efbLocalToCanvas(hit.local), x = pt.x, y = pt.y, page = efbUi.page;
+    if (page === 'home') {
+      if (efbHit(pt, 22, 82, 224, 82)) { setLights(!state.lights.on); }
+      else if (efbHit(pt, 266, 82, 224, 82)) { state.sound.on = !state.sound.on; saveOpts(); }
+      else if (efbHit(pt, 22, 176, 224, 42)) { efbUi.page = 'displays'; }
+      else if (efbHit(pt, 266, 176, 224, 42)) { efbUi.page = 'efb'; }
+      else if (Math.abs(y - 278) <= 16 && x >= 52 && x <= 460) { efbCalibration.dragging = 'brightness'; efbSetSlider('brightness', hit.local); }
+      else if (Math.abs(y - 390) <= 16 && x >= 52 && x <= 460) { efbCalibration.dragging = 'volume'; efbSetSlider('volume', hit.local); }
+      else if (efbHit(pt, 0, 448, 512, 18)) {
+        if (x >= 100 && x <= 265) window.open(CREATOR_URL, '_blank', 'noopener');
+        else if (x >= 320 && x <= 390) window.open(MODEL_URL, '_blank', 'noopener');
+      } else if (efbHit(pt, 0, 462, 512, 20) && x >= 80 && x <= 165) window.open(LICENSE_URL, '_blank', 'noopener');
+      else return false;
+    } else if (page === 'displays' || page === 'efb') {
+      if (efbHit(pt, 18, 76, 86, 34)) { efbUi.page = 'home'; }
+      else if (page === 'displays' && efbHit(pt, 118, 76, 92, 34)) { efbUi.selectedDisplay = 'nav1'; }
+      else if (page === 'displays' && efbHit(pt, 216, 76, 92, 34)) { efbUi.selectedDisplay = 'eng'; }
+      else if (page === 'displays' && efbHit(pt, 314, 76, 92, 34)) { efbUi.selectedDisplay = 'nav2'; }
+      else if (efbHit(pt, 420, 76, 74, 34)) { efbResetPage(); }
+      else {
+        var row = Math.round((y - 149) / 49);
+        if (row < 0 || row > 6 || Math.abs(y - (132 + row * 49 + 17)) > 22) return false;
+        if (efbHit(pt, 348, 132 + row * 49, 52, 34)) efbAdjustValue(page, efbUi.selectedDisplay, row, -1);
+        else if (efbHit(pt, 430, 132 + row * 49, 52, 34)) efbAdjustValue(page, efbUi.selectedDisplay, row, 1);
+        else return false;
+      }
+    } else return false;
+    saveOpts();
+    renderEfb(hit.part);
+    ev.preventDefault(); ev.stopPropagation();
+    return true;
+  }
+  function installEfbCalibration() {
+    if (efbCalibration.installed) return;
+    efbCalibration.installed = true;
+    document.addEventListener('pointerdown', function (ev) {
+      try { var hit = efbPointerLocal(ev); if (hit) efbHandleTap(hit, ev); }
+      catch (e) { log('EFB control click failed', e); }
+    }, true);
+    document.addEventListener('pointermove', function (ev) {
+      if (!efbCalibration.dragging) return;
+      try {
+        var hit = efbPointerLocal(ev);
+        if (hit) efbSetSlider(efbCalibration.dragging, hit.local);
+        ev.preventDefault(); ev.stopPropagation();
+      } catch (e) { log('EFB slider drag failed', e); }
+    }, true);
+    document.addEventListener('pointerup', function () { efbCalibration.dragging = null; }, true);
+    document.addEventListener('pointercancel', function () { efbCalibration.dragging = null; }, true);
+    log('EFB controls installed: lighting, sound, display calibration and EFB placement.');
+  }
+
+  function screenOver(p, size, rotation) {
+    var s = state.screens, ss = Math.max(0.02, size == null ? (s.ss || 0.2) : size);
+    return { parent: 'cockpit', type: 'none', position: partPos(p), rotation: (rotation || [s.tilt, 0, s.yaw]).map(rad), scale: [ss, ss, ss] };
   }
 
   // ---------- generated levers (a tiny GLB built in memory) ----------
@@ -194,7 +488,7 @@
     var L = state.levers, s = [L.ls, L.ls, L.ls];
     function part(name, key, anim, manip) {
       var url = leverUrl(name);
-      return { name: name, parent: 'cockpit', type: 'none', model: url, forceZup: true, gltf2model: { url: url, forceZup: true },
+      return { name: name, parent: 'cockpit', type: 'none', shadows: 'SHADOWS_NONE', model: url, forceZup: true, gltf2model: { url: url, forceZup: true },
         position: partPos(L[key]), rotation: L.lrot.map(rad), scale: s, points: {}, animations: [anim], manipulator: manip, clickNodes: [name] };
     }
     return [
@@ -210,6 +504,8 @@
       {
         name: 'cockpit', parent: 'root', type: 'frame', model: url,
         forceZup: true, gltf2model: { url: url, forceZup: true },
+        // The cockpit shell must not cast shadows: a dark shadow of it fell on the fuselage after the first cockpit visit.
+        shadows: 'SHADOWS_NONE',
         position: cockpitPosition(inst), doNotScalePosition: true,
         rotation: [state.tune.rx, state.tune.ry, state.tune.rz],
         scale: [state.tune.scale, state.tune.scale, state.tune.scale],
@@ -231,8 +527,17 @@
     ];
     if (state.levers.on) parts = parts.concat(leverParts());
     if (state.screens.on) {
-      parts = parts.concat(includeParts(SCREEN_NAMES[0], '3d-AirbusPFD', screenOver(state.screens.pfd1)));
-      parts = parts.concat(includeParts(SCREEN_NAMES[1], '3d-AirbusPFD', screenOver(state.screens.pfd2)));
+      parts = parts.concat(includeParts(PFD_SCREEN_NAMES[0], '3d-AirbusPFD', screenOver(state.screens.pfd1)));
+      parts = parts.concat(includeParts(PFD_SCREEN_NAMES[1], '3d-AirbusPFD', screenOver(state.screens.pfd2)));
+      if (registerExtraDisplayIncludes()) {
+        parts = parts.concat(includeParts(EXTRA_SCREEN_NAMES[0], '3d-A320NAV1', screenOver(state.screens.nav1, state.screens.nav1Size, state.screens.nav1Rotation)));
+        parts = parts.concat(includeParts(EXTRA_SCREEN_NAMES[1], '3d-A320ENG', screenOver(state.screens.eng, state.screens.engSize, state.screens.engRotation)));
+        parts = parts.concat(includeParts(EXTRA_SCREEN_NAMES[2], '3d-A320NAV2', screenOver(state.screens.nav2, state.screens.nav2Size, state.screens.nav2Rotation)));
+      } else log('extra NAV/ENG displays could not be registered; retaining the two PFD screens');
+    }
+    if (state.efb.on && registerEfbRenderer()) {
+      var efbOver = { parent: 'cockpit', type: 'none', position: partPos(state.efb.position), rotation: state.efb.rotation.map(rad), scale: [state.efb.scale * 1.12, state.efb.scale, state.efb.scale] };
+      parts = parts.concat(includeParts(EFB_NAME, '3d-A320EFB', efbOver));
     }
     return parts;
   }
@@ -282,12 +587,21 @@
 
   function applyScreens() {
     var inst = geofs.aircraft.instance, s = state.screens, L = state.levers;
-    [[SCREEN_NAMES[0], s.pfd1], [SCREEN_NAMES[1], s.pfd2]].forEach(function (d) {
-      var p = inst.parts && inst.parts[d[0]]; if (!p || !p.object3d) return;
-      var pos = partPos(d[1]), r = [s.tilt, 0, s.yaw].map(rad);
-      var ss = Math.max(0.02, s.ss || 0.2); p.position = pos; p.rotation = r; p.scale = [ss, ss, ss]; p.originalScale = [ss, ss, ss];
+    [
+      [PFD_SCREEN_NAMES[0], s.pfd1, s.ss], [PFD_SCREEN_NAMES[1], s.pfd2, s.ss],
+      [EXTRA_SCREEN_NAMES[0], s.nav1, s.nav1Size, s.nav1Rotation], [EXTRA_SCREEN_NAMES[1], s.eng, s.engSize, s.engRotation], [EXTRA_SCREEN_NAMES[2], s.nav2, s.nav2Size, s.nav2Rotation]
+    ].forEach(function (d) {
+      var p = inst.parts && inst.parts[d[0]]; if (!p || !p.object3d || !d[1]) return;
+      var pos = partPos(d[1]), r = (d[3] || [s.tilt, 0, s.yaw]).map(rad);
+      var ss = Math.max(0.02, d[2] || 0.2); p.position = pos; p.rotation = r; p.scale = [ss, ss, ss]; p.originalScale = [ss, ss, ss];
       try { p.object3d.setScale(p.scale); p.object3d.setInitialPosition(pos); p.object3d.setInitialRotation(r); } catch (e) { log('screen placement failed', e); }
     });
+    var ep = inst.parts && inst.parts[EFB_NAME];
+    if (ep && ep.object3d && state.efb) {
+      var epos = partPos(state.efb.position), erot = state.efb.rotation.map(rad), es = Math.max(0.02, state.efb.scale || 0.2);
+      ep.position = epos; ep.rotation = erot; ep.scale = [es, es, es]; ep.originalScale = [es, es, es];
+      try { ep.object3d.setScale(ep.scale); ep.object3d.setInitialPosition(epos); ep.object3d.setInitialRotation(erot); } catch (e) { log('EFB placement failed', e); }
+    }
     [['a320ThrottleL', 'thrL'], ['a320ThrottleR', 'thrR'], ['a320Flaps', 'flaps']].forEach(function (d) {
       var p = inst.parts && inst.parts[d[0]]; if (!p || !p.object3d) return;
       var pos = partPos(L[d[1]]), r = L.lrot.map(rad);
@@ -301,7 +615,7 @@
   // Many A318-A321 variants already carry their own cockpit model and instrument screens. Hide those so only ours shows.
   // A part is "stock cockpit" when it is only visible in the cockpit view, is an instrument renderer / HUD,
   // or is a child of such a part. Our own parts are named "cockpit" or "a320...".
-  function isOurPart(n) { return n === 'cockpit' || /^a320/.test(n); }
+  function isOurPart(n) { return n === 'cockpit' || /^a320/.test(n) || !!(state.ourNames && state.ourNames[n]); }
   function hideStockCockpit(inst) {
     var parts = inst && inst.parts; if (!parts) return;
     var names = Object.keys(parts), hide = {};
@@ -311,7 +625,9 @@
       var an = p.animations || [];
       var only = an.some(function (a) { return a.value === 'view' && (((a.type === 'hide' || a.type === 'justhide') && a.notEq === 'cockpit') || ((a.type === 'show' || a.type === 'justshow') && a.eq === 'cockpit')); });
       var instr = an.some(function (a) { return a.type === 'render'; }) || /hud|pfd|ecam|eicas|mcdu/i.test(n);
-      if (only || instr) hide[n] = 1;
+      // The aircraft's own cockpit parts (joystick, throttle_1, gear_lever...) hang under a part also named 'cockpit'; after ours replaced it they stay visible outside.
+      var stockChild = p.parent === 'cockpit';
+      if (only || instr || stockChild) hide[n] = 1;
     });
     for (var again = true; again;) {
       again = false;
@@ -323,6 +639,7 @@
       if (!p.__a320hidden) {
         p.animations = (p.animations || []).filter(function (a) { return a.type !== 'hide' && a.type !== 'show' && a.type !== 'justshow' && a.type !== 'render'; });
         p.__a320hidden = true; count++;
+        try { p.object3d.__a320block = true; } catch (e) {}
       }
       // Some stock models finish loading after we hide them and switch themselves back on, so keep hiding them.
       if (p.object3d.visible !== false) { try { p.object3d.setVisibility(false); p.visible = false; } catch (e) {} }
@@ -335,26 +652,34 @@
   function reassert() {
     var inst = geofs.aircraft.instance; if (!inst || !inst.parts) return;
     try { hideStockCockpit(inst); } catch (e) {}
+    try { if (!state.mfHold) hideStockNodes(inst); } catch (e) {}
 
     // The custom GLB is placed at the cockpit camera position. Explicitly hide/show
     // the complete model according to the active camera instead of relying on a
     // GeoFS view animation, which can leave the cockpit shell visible externally.
+    var inCockpit = !!(geofs.camera && geofs.camera.currentModeName === 'cockpit');
+    var showAll = inCockpit || state.showOutside;
+    if (state.mfHold) return;
     try {
       var cockpitPart = inst.parts.cockpit;
       if (cockpitPart && cockpitPart.object3d) {
-        var showCockpit = !!(geofs.camera && geofs.camera.currentModeName === 'cockpit');
-        if (cockpitPart.object3d.visible !== showCockpit) {
-          cockpitPart.object3d.setVisibility(showCockpit);
-        }
-        cockpitPart.visible = showCockpit;
+        if (cockpitPart.object3d.visible !== showAll) cockpitPart.object3d.setVisibility(showAll);
+        cockpitPart.visible = showAll;
       }
     } catch (e) { log('cockpit visibility update failed', e); }
+    // Our screens and levers are separate parts, so they must follow the same rule (otherwise they show as dark panels from outside).
+    SCREEN_NAMES.concat([EFB_NAME], LEVER_NAMES).forEach(function (n) {
+      var p = inst.parts[n]; if (!p || !p.object3d) return;
+      try {
+        if (!showAll && p.object3d.visible !== false) { p.object3d.setVisibility(false); p.visible = false; }
+        else if (showAll && p.object3d.visible === false && LEVER_NAMES.indexOf(n) !== -1 && state.levers.on) { p.object3d.setVisibility(true); p.visible = true; }
+      } catch (e) {}
+    });
 
     SCREEN_NAMES.forEach(function (n) {
       var p = inst.parts[n]; if (!p || !p.object3d) return;
       try {
-        var cockpit = geofs.camera.currentModeName === 'cockpit';
-        if (cockpit && p.object3d.visible === false) p.object3d.setVisibility(true);
+        if (showAll && p.object3d.visible === false) p.object3d.setVisibility(true);
         if (p.rendererInstance && !p.rendererInstance.exported && p.animations) {
           var a = p.animations.filter(function (x) { return x.type === 'render'; })[0];
           if (a && a.currentValue == null) a.currentValue = undefined;
@@ -362,10 +687,141 @@
       } catch (e) {}
     });
   }
+  // Hard guarantee: set the Cesium model's own "show" flag every frame. Child node parts (gear indicators etc.) can switch the
+  // shared model back on through Object3D.setVisibility, which made the cockpit shell show up outside after a cockpit visit.
+  // GeoFS can load the aircraft's own cockpit model (definition.cockpitModel) on its own; it then stays visible outside.
+  // Find every Cesium model whose address looks like the stock cockpit and keep it switched off.
+  var stockTick = 0;
+  function modelUrl(m) { try { return String((m._resource && m._resource.url) || m.basePath || m._url || ''); } catch (e) { return ''; } }
+  // Every Cesium model we can reach: scene primitives plus the aircraft's own model list.
+  function allModels() {
+    var inst = geofs.aircraft && geofs.aircraft.instance, list = [], seen = [];
+    function add(m, src) { if (m && seen.indexOf(m) === -1 && typeof m.show !== 'undefined') { seen.push(m); list.push({ m: m, src: src, url: modelUrl(m).slice(-80), cls: (m.constructor && m.constructor.name) || '?' }); } }
+    try { var sp = geofs.api.viewer.scene.primitives; for (var k = 0; k < sp.length; k++) add(sp.get(k), 'scene#' + k); } catch (e) {}
+    ((inst && inst.models) || []).forEach(function (m, i) { add(m, 'inst.models#' + i); });
+    return list;
+  }
+  function stockCockpitModels() {
+    var out = [], inst = geofs.aircraft && geofs.aircraft.instance, def = inst && inst.definition, cm = '';
+    try { cm = typeof def.cockpitModel === 'string' ? def.cockpitModel : JSON.stringify(def.cockpitModel || ''); } catch (e) {}
+    var all = [];
+    try { var sp = geofs.api.viewer.scene.primitives; for (var k = 0; k < sp.length; k++) all.push(sp.get(k)); } catch (e) {}
+    ((inst && inst.models) || []).forEach(function (m) { if (all.indexOf(m) === -1) all.push(m); });
+    all.forEach(function (m) {
+      if (!m || typeof m.show === 'undefined') return;
+      var u = modelUrl(m); if (!u || /^blob:/.test(u)) return;
+      var tail = u.split('/').pop().split('?')[0];
+      if (/cockpit|interior/i.test(u) || (cm && tail && cm.indexOf(tail) !== -1 && !/glassPanel/.test(u) && !/a32\d*\.glb$/i.test(tail))) out.push({ m: m, url: u });
+    });
+    return out;
+  }
+  // Hide a model node: "show = false" is not always honoured by GeoFS, so also collapse the node (and everything below it) to nothing.
+  var nodeOrig = {};
+  function nodeHide(nd, name, on) {
+    if (!nd) return;
+    try { nd.show = !on; } catch (e) {}
+    try {
+      var M = Cesium.Matrix4;
+      if (!nodeOrig[name]) nodeOrig[name] = M.clone(nd.originalMatrix || nd.matrix);
+      if (on) { var cur = nd.matrix; if (!cur || Math.abs(cur[0]) > 1e-4 || Math.abs(cur[5]) > 1e-4 || Math.abs(cur[10]) > 1e-4) nd.matrix = M.multiplyByUniformScale(nodeOrig[name], 1e-6, new M()); }
+      else nd.matrix = M.clone(nodeOrig[name]);
+    } catch (e) {}
+  }
+  // Nodes of the aircraft's own model that make up the stock cockpit shell (found with the mask finder on the A320-214).
+  var STOCK_BASE = ['Empty.012', 'Empty.013'];
+  var _hn = lsGet('hidenodes') || []; if (_hn.length > 30) { _hn = []; lsSet('hidenodes', []); }
+  var STOCK_NODES = STOCK_BASE.concat(_hn.filter(function (n) { return STOCK_BASE.indexOf(n) === -1; }));
+  function addStockNodes(list) { list.forEach(function (n) { if (STOCK_NODES.indexOf(n) === -1) STOCK_NODES.push(n); }); lsSet('hidenodes', STOCK_NODES.filter(function (n) { return STOCK_BASE.indexOf(n) === -1; })); stockDesc = null; }
+  // Cesium may not hide the children of a hidden node, so hide the whole subtree of each stock node explicitly.
+  var stockDesc = null;
+  function subtreeNames(m, rootNames) {
+    var out = [], seen = {};
+    try {
+      var sg = m._sceneGraph || m.sceneGraph, rn = sg._runtimeNodes || [];
+      function walk(i) {
+        var r = rn[i]; if (!r || seen[i]) return; seen[i] = 1;
+        var nm = r.node && r.node.name; if (nm) out.push(nm);
+        (r.children || []).forEach(walk);
+      }
+      rn.forEach(function (r, i) { if (r && r.node && rootNames.indexOf(r.node.name) !== -1) walk(i); });
+    } catch (e) {}
+    return out;
+  }
+  // Names of all nodes in the aircraft model that are still switched on and not hidden by this script.
+  function remainingNodes() {
+    var inst = geofs.aircraft.instance, r = inst.parts.root, m = (r && r['3dmodel'] && r['3dmodel']._model) || (inst.models && inst.models[0]), out = [];
+    if (!m) return out;
+    try {
+      var sg = m._sceneGraph || m.sceneGraph, hid = {};
+      STOCK_NODES.forEach(function (n) { hid[n] = 1; }); if (stockDesc) stockDesc.names.forEach(function (n) { hid[n] = 1; });
+      (sg._runtimeNodes || []).forEach(function (rn) {
+        var n = rn && rn.node && rn.node.name; if (!n || hid[n]) return;
+        var nd = m.getNode(n); if (nd && nd.show !== false) out.push(n);
+      });
+    } catch (e) {}
+    return out;
+  }
+  function hideStockNodes(inst) {
+    var r = inst.parts.root, m = (r && r['3dmodel'] && r['3dmodel']._model) || (inst.models && inst.models[0]); if (!m || !m.getNode) return;
+    if (!stockDesc || stockDesc.model !== m || stockDesc.n !== STOCK_NODES.length) { stockDesc = { model: m, n: STOCK_NODES.length, names: subtreeNames(m, STOCK_NODES) }; log('stock cockpit subtree: ' + stockDesc.names.length + ' nodes'); }
+    var names = STOCK_NODES.concat(stockDesc.names);
+    Object.keys(inst.parts).forEach(function (k) { var p = inst.parts[k]; if (p && p.parent === 'cockpit' && !isOurPart(k)) names.push(p.node || k); });
+    names.forEach(function (n) { try { nodeHide(m.getNode(n), n, true); } catch (e) {} });
+  }
+  var scCache = [], scTick = 0;
+  function sceneStockCockpits() {
+    if ((scTick++ % 30) === 0) {
+      var found = [];
+      (function walk(c, d) {
+        if (!c || d > 8) return;
+        if (c._primitives) { for (var i = 0; i < c._primitives.length; i++) walk(c._primitives[i], d + 1); return; }
+        var u = c._resource && c._resource.url;
+        if (u && /(^|\/)cp\w*\.glb(\?|$)|stock.?cockpit/i.test(u) && 'show' in c) found.push(c);
+      })(geofs.api.viewer.scene.primitives, 0);
+      scCache = found;
+    }
+    return scCache;
+  }
+  function enforceModelShow() {
+    state.enfTicks = (state.enfTicks || 0) + 1;
+    if (state.mfHold && state.mfT && Date.now() - state.mfT > 120000) state.mfHold = null; // never leave the finder's hold on
+    if (state.mfHold) return;
+    try { var ii = geofs.aircraft.instance; if (ii && ii.parts) hideStockNodes(ii); } catch (e) {}
+    // the aircraft's own cockpit (e.g. cp3neo.glb) is a separate scene primitive that GeoFS re-shows after a cockpit visit
+    try { sceneStockCockpits().forEach(function (m) { if (m.show) m.show = false; }); } catch (e) {}
+    if ((stockTick++ % 20) === 0) { try { stockCockpitModels().forEach(function (e) { if (e.m.show) e.m.show = false; }); } catch (e) {} }
+    var inst = window.geofs && geofs.aircraft && geofs.aircraft.instance; if (!inst || !inst.parts) return;
+    var showAll = state.showOutside || !!(geofs.camera && geofs.camera.currentModeName === 'cockpit');
+    ['cockpit'].concat(SCREEN_NAMES, [EFB_NAME], LEVER_NAMES).forEach(function (n) {
+      var p = inst.parts[n], m = p && p['3dmodel'] && p['3dmodel']._model; if (!m) return;
+      var want = showAll && (n === 'cockpit' || !p.object3d || p.object3d.visible !== false);
+      if (!showAll) want = false;
+      if (m.show !== want) m.show = want;
+    });
+  }
+  var preRenderHooked = false;
+  function hookPreRender() {
+    if (preRenderHooked) return;
+    log('visibility guards started, version ' + SCRIPT_VERSION);
+    setInterval(function () { try { checkExitReload(); } catch (e) {} }, 250);
+    try { geofs.api.viewer.scene.preRender.addEventListener(function () { try { enforceModelShow(); } catch (e) { if (!state.errLogged) { state.errLogged = 1; log('enforce error', e); } } }); preRenderHooked = true; } catch (e) { log('preRender hook failed', e); }
+  }
+  // Workaround for the grey mask on the fuselage that appears after a cockpit visit: reload the aircraft when leaving the cockpit view.
+  function checkExitReload() {
+    var inst = window.geofs && geofs.aircraft && geofs.aircraft.instance; if (!inst || !geofs.camera) return;
+    var mode = geofs.camera.currentModeName, prev = state.lastMode; state.lastMode = mode;
+    if (!state.reloadOnExit || prev !== 'cockpit' || mode === 'cockpit' || !inst._cockpitLoaded) return;
+    if (Date.now() - state.lastReload < 5000) return;
+    state.lastReload = Date.now();
+    log('leaving cockpit: reloading aircraft');
+    setTimeout(function () {
+      try { var i = geofs.aircraft.instance; if (geofs.camera.currentModeName !== 'cockpit') { state.loaded = false; i.change(i.id, null, true); } } catch (e) { log('exit reload failed', e); }
+    }, 300);
+  }
   var watchdog = null;
   function startWatchdog() {
     if (watchdog) clearInterval(watchdog);
-    watchdog = setInterval(function () { try { reassert(); } catch (e) {} }, 1000);
+    watchdog = setInterval(function () { try { reassert(); } catch (e) {} try { enforceModelShow(); hookPreRender(); } catch (e) {} }, 1000);
   }
   function scheduleReapply() {
     [0, 400, 1500, 4000].forEach(function (ms) { setTimeout(function () { try { hideStockCockpit(geofs.aircraft.instance); applyScreens(); reassert(); } catch (e) {} }, ms); });
@@ -427,12 +883,12 @@
   }
   function lightMsg(t) { if (lightMsgEl) lightMsgEl.textContent = t; }
   function updateLights() {
-    if (!lightShader) return;
     var L = state.lights;
+    saveOpts();
+    if (!lightShader) return;
     lightShader.setUniform('u_p1', c3(L.l1)); lightShader.setUniform('u_p2', c3(L.l2));
     lightShader.setUniform('u_d1', c3(dir(L.l1, L.aim))); lightShader.setUniform('u_d2', c3(dir(L.l2, L.aim)));
     lightShader.setUniform('u_r', L.r); lightShader.setUniform('u_i', L.i);
-    saveOpts();
   }
   function setLights(on) {
     state.lights.on = on; saveOpts();
@@ -462,13 +918,14 @@
   // ---------- cockpit loader ----------
   function loadOurCockpit(inst) {
     return new Promise(function (resolve) {
-      if (inst._cockpitLoaded) { resolve(); return; }
+      if (inst._cockpitLoaded) { setLights(false); resolve(); return; }
       var parts = buildParts(state.url, inst);
+      state.ourNames = {}; parts.forEach(function (q) { if (q && q.name) state.ourNames[q.name] = 1; });
       inst.cockpitSetup = { parts: parts };
       inst._cockpitLoaded = true;
       try {
         // A stale PFD renderer left in GeoFS's registry makes our screens reuse a canvas nobody draws into (frozen display).
-        try { var RI = instruments.rendererInstancesByName; if (RI) ['PFDAirbus', 'PFDBoeing'].forEach(function (n) { if (RI[n]) delete RI[n]; }); } catch (e) { log('renderer registry reset failed', e); }
+        try { var RI = instruments.rendererInstancesByName; if (RI) ['PFDAirbus', 'PFDBoeing', 'A320NAV1', 'A320ENG', 'A320NAV2'].forEach(function (n) { if (RI[n]) delete RI[n]; }); } catch (e) { log('renderer registry reset failed', e); }
         inst.addParts(parts, '', 1, inst.definition.orientation);
         inst.object3d.compute(inst.llaLocation);
         inst.placeParts();
@@ -477,13 +934,13 @@
         // Apply the correct initial visibility immediately; the watchdog keeps it in sync
         // when the user changes between cockpit and external camera views.
         try { reassert(); } catch (e) { log('initial visibility update failed', e); }
-        try { inst.loadLivery(inst.liveryId); inst.updateEmission(geofs.isNight); } catch (e) {}
+        // Do NOT call inst.loadLivery()/updateEmission() here: re-applying the livery to the whole aircraft can replace the fuselage texture with grey.
         state.loaded = true;
         try { hideStockCockpit(inst); } catch (e) { log('hideStockCockpit failed', e); }
         try { registerClicks(inst); } catch (e) { log('registerClicks failed', e); }
-        try { scheduleReapply(); startWatchdog(); } catch (e) {}
+        try { scheduleReapply(); startWatchdog(); hookPreRender(); } catch (e) {}
         lightShader = null;
-        if (state.lights.on) setLights(true);
+        setLights(false);
         log('cockpit loaded for', inst.aircraftRecord.id);
       } catch (e) {
         log('cockpit load failed', e);
@@ -493,7 +950,22 @@
     });
   }
 
+  // When the camera leaves the cockpit, GeoFS switches the whole aircraft back on, which also re-shows the stock cockpit parts.
+  // Refuse "show" for every stock part we have hidden.
+  function installVisibilityBlock() {
+    try {
+      var O = window.Object3D; if (!O || !O.prototype || O.prototype.__a320patched) return;
+      var orig = O.prototype.setVisibility;
+      O.prototype.setVisibility = function (v) {
+        if (v && this.__a320block) { state.blocked = (state.blocked || 0) + 1; return orig.call(this, false); }
+        return orig.apply(this, arguments);
+      };
+      O.prototype.__a320patched = true;
+      log('visibility block installed');
+    } catch (e) { log('visibility block failed', e); }
+  }
   function install() {
+    installVisibilityBlock();
     var inst = geofs.aircraft.instance, proto = Object.getPrototypeOf(inst);
     if (proto.__a320cp) return;
     var orig = proto.loadCockpit;
@@ -557,339 +1029,9 @@
     });
   }
 
-  // ---------- panel ----------
-  var panel, statusEl, pending = false;
-  function setStatus() {
-    if (!statusEl) return;
-    var inst = window.geofs && geofs.aircraft && geofs.aircraft.instance;
-    var id = inst && inst.aircraftRecord ? String(inst.aircraftRecord.id) : '?';
-    var match = state.ids.indexOf(id) !== -1;
-    statusEl.textContent = 'Model: ' + (state.url ? 'loaded' : 'missing') + ' · Aircraft ID: ' + id + (match ? ' (supported)' : ' (not enabled)') + ' · Cockpit: ' + (state.loaded ? 'loaded' : 'not loaded') + (pending ? ' · Press Apply to reload' : '');
-  }
-  function mk(tag, props, kids) {
-    var e = document.createElement(tag);
-    Object.keys(props || {}).forEach(function (k) { if (k === 'style') e.style.cssText = props[k]; else e[k] = props[k]; });
-    (kids || []).forEach(function (c) { e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
-    return e;
-  }
-  function flash(btn, txt) { var o = btn.textContent; btn.textContent = txt; setTimeout(function () { btn.textContent = o; }, 1500); }
-  function copyText(txt, btn) {
-    var ok = function () { flash(btn, 'Copied'); };
-    var fallback = function () { var t = mk('textarea', { value: txt }); document.body.appendChild(t); t.select(); try { document.execCommand('copy'); ok(); } catch (e) { flash(btn, 'Failed'); } t.remove(); };
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(ok, fallback); else fallback();
-  }
-
-  function diagnostics() {
-    var inst = geofs.aircraft.instance, out = [];
-    ['placePart', 'addOffsets', 'render', 'unloadAircraft'].forEach(function (n) { out.push('// instance.' + n + '\n' + String(inst[n])); });
-    try { out.push('// Object3D methods\n' + Object.getOwnPropertyNames(Object3D.prototype).join(', ')); } catch (e) {}
-    try { out.push('// version\n' + String(geofs.version) + ' | ' + location.href + ' | isCommunity ' + inst.aircraftRecord.isCommunity); } catch (e) {}
-    try {
-      var rows = Object.keys(inst.parts || {}).map(function (k) {
-        var q = inst.parts[k] || {}, m = q.model, url = (m && (m.url || (typeof m === 'string' ? m : ''))) || (q.gltf2model && q.gltf2model.url) || '';
-        return { n: k, parent: q.parent, type: q.type, url: String(url).slice(0, 80), vis: q.object3d && q.object3d.visible, an: (q.animations || []).slice(0, 3).map(function (a) { return a.type + ':' + a.value + (a.notEq != null ? '!=' + a.notEq : '') + (a.eq != null ? '=' + a.eq : ''); }) };
-      });
-      out.push('// ALL PARTS (' + rows.length + ')\n' + JSON.stringify(rows).slice(0, 16000));
-      var d = inst.definition || {};
-      out.push('// definition keys\n' + Object.keys(d).join(', ') + '\n// cockpitSetup\n' + JSON.stringify(d.cockpitSetup) + '\n// cockpit def\n' + String(JSON.stringify(d.cockpit)).slice(0, 1500));
-    } catch (e) { out.push('// parts dump error ' + e.message); }
-    try {
-      var dom = Array.prototype.slice.call(document.querySelectorAll('[class*="instrument"],[id*="instrument"],[class*="hud"],[id*="hud"],[class*="Hud"],[id*="Hud"]')).filter(function (e) { return e.offsetWidth || e.offsetHeight; })
-        .slice(0, 25).map(function (e) { var r = e.getBoundingClientRect(); return { tag: e.tagName, id: e.id, cls: String(e.className).slice(0, 80), x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }; });
-      out.push('// visible instrument/HUD DOM elements\n' + JSON.stringify(dom));
-      var dd = inst.definition || {};
-      out.push('// definition.instruments / hud\n' + JSON.stringify({ instruments: dd.instruments, hud: dd.hud, HUD: dd.HUD, panel: dd.panel }).slice(0, 2000));
-      out.push('// geofs.instruments keys\n' + (geofs.instruments ? Object.keys(geofs.instruments).slice(0, 40).join(', ') : 'none'));
-    } catch (e) { out.push('// dom diag error ' + e.message); }
-    var p = inst.parts && inst.parts.cockpit;
-    out.push('// cockpit part\n' + JSON.stringify(p ? { position: p.position, scale: p.scale, rotation: p.rotation } : null));
-    out.push('// screens\n' + JSON.stringify(SCREEN_NAMES.map(function (n) { var q = inst.parts && inst.parts[n]; return q ? { name: n, position: q.position, scale: q.scale, rotation: q.rotation, hasRenderer: !!q.rendererInstance } : { name: n, missing: true }; })));
-    out.push('// screen animations (read while flying)\n' + JSON.stringify(SCREEN_NAMES.map(function (n) {
-      var q = inst.parts && inst.parts[n]; if (!q) return { name: n, missing: true };
-      var r = q.rendererInstance;
-      return { name: n, visible: q.object3d && q.object3d.visible, anims: (q.animations || []).map(function (a) { var v; try { v = geofs.animation.filter(a); } catch (e) { v = 'err'; } return { type: a.type, value: a.value, current: a.currentValue, now: v }; }),
-        rendererKeys: r ? Object.keys(r) : null, rendererExported: r && r.exported };
-    })));
-    try {
-      var rq = inst.parts && inst.parts[SCREEN_NAMES[0]] && inst.parts[SCREEN_NAMES[0]].rendererInstance;
-      if (rq) {
-        var pr = Object.getPrototypeOf(rq);
-        out.push('// renderer\n' + JSON.stringify({ own: Object.keys(rq), proto: Object.getOwnPropertyNames(pr), definition: rq.definition && Object.keys(rq.definition), reuse: rq.reuseExistingRenderer }));
-        out.push('// renderer.update\n' + String(rq.update).slice(0, 2500));
-        if (pr.init) out.push('// renderer.init\n' + String(pr.init).slice(0, 2500));
-      }
-      var ap = String(inst.addParts), ri = ap.indexOf('renderer');
-      out.push('// addParts around renderer\n' + (ri >= 0 ? ap.slice(Math.max(0, ri - 600), ri + 1800) : 'no renderer mention; len ' + ap.length));
-    } catch (e) { out.push('// renderer diag error ' + e.message); }
-    out.push('// airbus PFD include\n' + (function () { try { return JSON.stringify(geofs.includes['3d-AirbusPFD'], function (k, v) { return typeof v === 'function' ? 'fn' : v; }).slice(0, 3000); } catch (e) { return 'err ' + e.message; } })());
-    out.push('// child parts of screens\n' + JSON.stringify(Object.keys(inst.parts || {}).filter(function (k) { return k.indexOf('a320PFD') === 0; })));
-    out.push('// lights\n' + JSON.stringify({ shader: !!lightShader, lights: state.lights }));
-    out.push('// levers\n' + JSON.stringify(LEVER_NAMES.map(function (n) { var q = inst.parts && inst.parts[n]; return q ? { name: n, position: q.position, rotation: q.rotation, scale: q.scale } : { name: n, missing: true }; })));
-    out.push('// clicklog\n' + JSON.stringify(clickLog));
-    out.push('// includes\n' + JSON.stringify(window.geofs && geofs.includes ? Object.keys(geofs.includes).filter(function (k) { return /pfd|nd|ecam|airbus/i.test(k); }) : null));
-    out.push('// audio\n' + JSON.stringify({ chain: !!audioFx.chain, ambience: !!audioFx.amb, ctxState: audioFx.ctx && audioFx.ctx.state, mode: geofs.camera.currentModeName, audioKeys: window.audio ? Object.keys(audio) : null }));
-    try { var m = p && p['3dmodel'] && p['3dmodel']._model; out.push('// cesium\n' + JSON.stringify({ customShader: !!(window.Cesium && Cesium.CustomShader), modelHasCustomShader: !!(m && 'customShader' in m), cesium: window.Cesium && Cesium.VERSION })); } catch (e) {}
-    out.push('// state\n' + JSON.stringify({ tune: state.tune, screens: state.screens, levers: state.levers, lights: state.lights, sound: state.sound, ids: state.ids, loaded: state.loaded, cam: inst.definition.cameras.cockpit }));
-    return out.join('\n\n');
-  }
-
-  var INPUT_STYLE = 'width:100%;box-sizing:border-box;background:#111;color:#eee;border:1px solid #555;padding:2px';
-  function numField(grid, label, obj, key, idx, step, onchange) {
-    var cur = idx == null ? obj[key] : obj[key][idx];
-    var inp = mk('input', { type: 'number', value: cur, step: step, style: INPUT_STYLE });
-    inp.oninput = function () {
-      var v = parseFloat(inp.value); if (isNaN(v)) return;
-      if (idx == null) obj[key] = v; else obj[key][idx] = v;
-      onchange();
-    };
-    grid.appendChild(mk('label', { textContent: label })); grid.appendChild(inp);
-    return inp;
-  }
-  function section(title, kids) {
-    var d = mk('details', { style: 'margin-top:8px;border-top:1px solid #444;padding-top:6px' }, [mk('summary', { textContent: title, style: 'cursor:pointer;font-weight:600' })]);
-    kids.forEach(function (k) { d.appendChild(k); });
-    return d;
-  }
-  function gridEl() { return mk('div', { style: 'display:grid;grid-template-columns:auto 1fr auto 1fr;gap:4px 6px;align-items:center;margin-top:6px' }); }
-
-  function buildPanel() {
-    statusEl = mk('div', { style: 'margin:4px 0 6px;opacity:.85' });
-    var reloadModel = mk('button', { textContent: 'Reload model from GitHub' });
-    reloadModel.onclick = function () {
-      reloadModel.disabled = true;
-      reloadModel.textContent = 'Downloading...';
-      loadFromGithub().then(function () {
-        flash(reloadModel, 'Downloaded');
-      }).catch(function () {
-        reloadModel.textContent = 'Download failed';
-      }).then(function () { reloadModel.disabled = false; });
-    };
-    var useId = mk('button', { textContent: 'Enable for this aircraft' });
-    useId.onclick = function () {
-      var id = String(geofs.aircraft.instance.aircraftRecord.id);
-      if (state.ids.indexOf(id) === -1) state.ids.push(id);
-      lsSet('ids', state.ids); setStatus();
-    };
-
-    // --- cockpit placement ---
-    var grid = gridEl(), inputs = {};
-    [['scale', 'Scale', 0.05], ['rx', 'Rot X°', 90], ['ex', 'Eye X', 0.01], ['ry', 'Rot Y°', 90], ['ey', 'Eye Y', 0.01], ['rz', 'Rot Z°', 90], ['ez', 'Eye Z', 0.01], ['dx', 'Offset X', 0.1], ['dy', 'Offset Y', 0.1], ['dz', 'Offset Z', 0.1]].forEach(function (d) {
-      inputs[d[0]] = numField(grid, d[1], state.tune, d[0], null, d[2], function () {
-        saveOpts();
-        if (d[0] === 'scale') applyTune(); else { applyLive(); pending = true; setStatus(); }
-      });
-    });
-    function setRot(rx, ry, rz) {
-      state.tune.rx = rx; state.tune.ry = ry; state.tune.rz = rz; saveOpts();
-      inputs.rx.value = rx; inputs.ry.value = ry; inputs.rz.value = rz;
-    }
-    function applyAndReload() {
-      var inst = geofs.aircraft.instance;
-      saveOpts(); pending = false; state.loaded = false; setStatus();
-      try { inst.change(inst.id, null, true); } catch (e) { log('reload failed', e); statusEl.textContent = 'Could not reload automatically. Switch to another aircraft and back.'; }
-    }
-    // All 24 ways to turn the model by multiples of 90 degrees; the right one is among them.
-    var ORIENTS = (function () {
-      var seen = {}, list = [], a, b, c;
-      for (a = 0; a < 4; a++) for (b = 0; b < 4; b++) for (c = 0; c < 4; c++) {
-        var key = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(function (v) { return rotateVec(v, a * 90, b * 90, c * 90).map(Math.round).join(','); }).join('|');
-        if (!seen[key]) { seen[key] = 1; list.push([a * 90, b * 90, c * 90]); }
-      }
-      return list;
-    })();
-    var oi = 0;
-    ORIENTS.forEach(function (o, i) { if (o[0] === state.tune.rx && o[1] === state.tune.ry && o[2] === state.tune.rz) oi = i; });
-    var oLabel = mk('span', { style: 'align-self:center' });
-    function showO() { oLabel.textContent = 'Orientation ' + (oi + 1) + '/' + ORIENTS.length; }
-    function stepO(d) { oi = (oi + d + ORIENTS.length) % ORIENTS.length; setRot(ORIENTS[oi][0], ORIENTS[oi][1], ORIENTS[oi][2]); showO(); applyAndReload(); }
-    showO();
-    var prevO = mk('button', { textContent: '◀ Prev' }); prevO.onclick = function () { stepO(-1); };
-    var nextO = mk('button', { textContent: 'Next ▶' }); nextO.onclick = function () { stepO(1); };
-    var presets = mk('div', { style: 'display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;align-items:center' }, [oLabel, prevO, nextO]);
-    var applyBtn = mk('button', { textContent: 'Apply (reloads aircraft)', style: 'font-weight:600' });
-    applyBtn.onclick = applyAndReload;
-
-    var outside = mk('button', { textContent: 'Show cockpit from outside: off' });
-    var showOut = false;
-    outside.onclick = function () {
-      var p = geofs.aircraft.instance.parts && geofs.aircraft.instance.parts.cockpit; if (!p || !p.animations[0]) return;
-      showOut = !showOut;
-      var a = p.animations[0];
-      if (showOut) { delete a.notEq; a.eq = '__never__'; } else { delete a.eq; a.notEq = 'cockpit'; }
-      outside.textContent = 'Show cockpit from outside: ' + (showOut ? 'on' : 'off');
-    };
-    var placement = section('Placement', [presets, grid, mk('div', { style: 'margin-top:6px' }, [applyBtn]), mk('div', { style: 'margin-top:6px' }, [outside])]);
-    placement.open = true;
-
-    // --- screens ---
-    var sg = gridEl(), scr = state.screens;
-    var sChange = function () { applyScreens(); pending = true; setStatus(); };
-    numField(sg, 'Size', scr, 'ss', null, 0.01, sChange);
-    numField(sg, 'Posfaktor', scr, 'cs', null, 0.1, sChange);
-    numField(sg, 'Lutning°', scr, 'tilt', null, 5, sChange);
-    numField(sg, 'Vridning°', scr, 'yaw', null, 90, sChange);
-    ['x', 'y', 'z'].forEach(function (a, i) { numField(sg, 'PFD left ' + a, scr, 'pfd1', i, 0.01, sChange); numField(sg, 'PFD right ' + a, scr, 'pfd2', i, 0.01, sChange); });
-    var scrToggle = mk('label', { style: 'display:flex;gap:6px;align-items:center;margin-top:6px' }, [mk('input', { type: 'checkbox', checked: scr.on }), 'Show PFD screens (needs Apply)']);
-    scrToggle.firstChild.onchange = function () { scr.on = this.checked; saveOpts(); pending = true; setStatus(); };
-    var screensSec = section('Screens (PFD)', [scrToggle, sg, mk('div', { style: 'margin-top:4px;opacity:.7' }, ['Position in model coordinates.'])]);
-
-    // --- lights ---
-    var lg = gridEl(), L = state.lights;
-    lightMsgEl = mk('div', { style: 'margin-top:4px;opacity:.8' });
-    var lChange = function () { updateLights(); };
-    numField(lg, 'Strength', L, 'i', null, 0.1, lChange);
-    numField(lg, 'Reach', L, 'r', null, 0.05, lChange);
-    ['x', 'y', 'z'].forEach(function (a, i) { numField(lg, 'Light 1 ' + a, L, 'l1', i, 0.01, lChange); numField(lg, 'Light 2 ' + a, L, 'l2', i, 0.01, lChange); });
-    ['x', 'y', 'z'].forEach(function (a, i) { numField(lg, 'Aim ' + a, L, 'aim', i, 0.01, lChange); });
-    var lightBtn = mk('button', { textContent: 'Cockpit lights: ' + (L.on ? 'ON' : 'OFF') });
-    lightBtn.onclick = function () { var want = !state.lights.on; if (setLights(want)) lightBtn.textContent = 'Cockpit lights: ' + (want ? 'ON' : 'OFF'); };
-    var lightsSec = section('Ceiling lights', [mk('div', { style: 'margin-top:6px' }, [lightBtn]), lg, lightMsgEl]);
-
-    // --- move objects: pick one, drag sliders ---
-    var MOVABLE = [['Ceiling light 1', state.lights, 'l1'], ['Ceiling light 2', state.lights, 'l2'], ['Ceiling light: aim point', state.lights, 'aim'],
-      ['PFD left', state.screens, 'pfd1'], ['PFD right', state.screens, 'pfd2'],
-      ['Throttle left', state.levers, 'thrL'], ['Throttle right', state.levers, 'thrR'], ['Flap lever', state.levers, 'flaps']];
-    var mvSel = mk('select', { style: INPUT_STYLE }), mvBox = mk('div', { style: 'margin-top:6px' });
-    MOVABLE.forEach(function (m, i) { mvSel.appendChild(mk('option', { value: i, textContent: m[0] })); });
-    var mvRows = [];
-    function mvApply(m) { if (m[1] === state.lights) updateLights(); else applyScreens(); }
-    ['x (left/right)', 'y (up/down)', 'z (fwd/aft)'].forEach(function (lab, ax) {
-      var lbl = mk('span', { textContent: lab, style: 'min-width:78px' });
-      var rng = mk('input', { type: 'range', style: 'width:100%' }), num = mk('input', { type: 'number', step: 'any', style: 'width:70px;background:#111;color:#eee;border:1px solid #555' });
-      var row = mk('div', { style: 'display:flex;gap:6px;align-items:center;margin-top:4px' }, [lbl, rng, num]);
-      function set(v) { var m = MOVABLE[mvSel.value]; m[1][m[2]][ax] = v; num.value = m[3] ? String(Math.round(v)) : v.toFixed(3); mvApply(m); }
-      rng.oninput = function () { set(parseFloat(rng.value)); };
-      num.oninput = function () { var v = parseFloat(num.value); if (!isNaN(v)) { set(v); rng.value = v; } };
-      mvRows.push({ rng: rng, num: num, lbl: lbl, row: row, pos: lab, rot: ['vrid x°', 'vrid y°', 'vrid z°'][ax] });
-      mvBox.appendChild(row);
-    });
-    function mvLoad(init) {
-      var m = MOVABLE[mvSel.value];
-      mvRows.forEach(function (r, ax) {
-        var v = m[1][m[2]][ax], deg = !!m[3];
-        r.lbl.textContent = deg ? (m[3] === 2 ? 'lutning°' : r.rot) : r.pos;
-        r.row.style.display = (m[3] === 2 && ax !== 1) ? 'none' : 'flex';
-        r.rng.min = deg ? -180 : v - 0.6; r.rng.max = deg ? 180 : v + 0.6; r.rng.step = deg ? 1 : 0.002; r.rng.value = v; r.num.value = deg ? String(Math.round(v)) : v.toFixed(3);
-      });
-    }
-    mvSel.onchange = function () { mvLoad(false); }; mvLoad(true);
-    var moveSec = section('Move objects (select + drag)', [mk('div', { style: 'margin-top:6px' }, [mvSel]), mvBox,
-      mk('div', { style: 'margin-top:4px;opacity:.7' }, ['Applies to lights, screens and levers.'])]);
-    moveSec.open = true;
-
-    // --- levers ---
-    var vg = gridEl(), V = state.levers;
-    var vChange = function () { applyScreens(); };
-    function leverAnim() {
-      saveOpts();
-      var inst = geofs.aircraft.instance, q;
-      [['a320ThrottleL', -V.thrAngle, V.thrIdle], ['a320ThrottleR', -V.thrAngle, V.thrIdle], ['a320Flaps', V.flapStep, 0]].forEach(function (d) {
-        q = inst.parts && inst.parts[d[0]]; if (q && q.animations && q.animations[0]) { q.animations[0].ratio = d[1]; q.animations[0].offset = d[2]; }
-      });
-    }
-    numField(vg, 'Size', V, 'ls', null, 0.05, vChange);
-    numField(vg, 'Throttle max°', V, 'thrAngle', null, 5, leverAnim);
-    numField(vg, 'Throttle idle°', V, 'thrIdle', null, 1, leverAnim);
-    numField(vg, 'Flap step°', V, 'flapStep', null, 2, leverAnim);
-    ['x', 'y', 'z'].forEach(function (a, i) {
-      numField(vg, 'Throttle L ' + a, V, 'thrL', i, 0.005, vChange); numField(vg, 'Throttle R ' + a, V, 'thrR', i, 0.005, vChange);
-      numField(vg, 'Flaps ' + a, V, 'flaps', i, 0.005, vChange); numField(vg, 'Rotate ' + a + '°', V, 'lrot', i, 90, vChange);
-    });
-    var levToggle = mk('label', { style: 'display:flex;gap:6px;align-items:center;margin-top:6px' }, [mk('input', { type: 'checkbox', checked: V.on }), 'Show throttle and flap levers (needs Apply)']);
-    levToggle.firstChild.onchange = function () { V.on = this.checked; saveOpts(); pending = true; setStatus(); };
-    var pickBtn = mk('button', { textContent: 'Click log: off' });
-    clickEl = mk('div', { style: 'margin-top:4px;opacity:.8' });
-    pickBtn.onclick = function () { state.pickLog = !state.pickLog; pickBtn.textContent = 'Click log: ' + (state.pickLog ? 'on' : 'off'); };
-    var leverSec = section('Throttle, flaps, clicks', [levToggle, vg, mk('div', { style: 'margin-top:6px' }, [pickBtn]), clickEl]);
-
-    // --- sound ---
-    var ag = gridEl(), S = state.sound;
-    var aChange = function () { saveOpts(); };
-    numField(ag, 'Muffling Hz', S, 'cutoff', null, 100, aChange);
-    numField(ag, 'Volume', S, 'vol', null, 0.05, aChange);
-    numField(ag, 'Wind', S, 'wind', null, 0.1, aChange);
-    numField(ag, 'Air conditioning', S, 'ac', null, 0.1, aChange);
-    numField(ag, 'Engine rumble', S, 'rumble', null, 0.1, aChange);
-    var soundToggle = mk('label', { style: 'display:flex;gap:6px;align-items:center;margin-top:6px' }, [mk('input', { type: 'checkbox', checked: S.on }), 'Cockpit sound (muffles outside sound in the cockpit view)']);
-    soundToggle.firstChild.onchange = function () { S.on = this.checked; saveOpts(); };
-    var soundSec = section('Sound', [soundToggle, ag, mk('div', { style: 'margin-top:4px;opacity:.7' }, ['Lower Hz gives a more muffled sound.'])]);
-
-    var copyTune = mk('button', { textContent: 'Copy settings' });
-    copyTune.onclick = function () { copyText(JSON.stringify({ tune: state.tune, screens: state.screens, levers: state.levers, lights: state.lights, sound: state.sound }), copyTune); };
-    var copyDiag = mk('button', { textContent: 'Copy diagnostics' });
-    copyDiag.onclick = function () { try { copyText(diagnostics(), copyDiag); } catch (e) { flash(copyDiag, 'Error: ' + e.message); } };
-
-    // ---- simple controls (what a normal user sees) ----
-    var rowStyle = 'display:flex;gap:8px;align-items:center;margin-top:8px';
-    var simpleLight = mk('button', { textContent: 'Cockpit light: ' + (state.lights.on ? 'ON' : 'OFF') });
-    simpleLight.onclick = function () {
-      var want = !state.lights.on;
-      if (setLights(want)) { simpleLight.textContent = 'Cockpit light: ' + (want ? 'ON' : 'OFF'); lightBtn.textContent = 'Cockpit lights: ' + (want ? 'ON' : 'OFF'); }
-    };
-    var bright = mk('input', { type: 'range', min: 0.1, max: 3, step: 0.05, value: state.lights.i, style: 'flex:1' });
-    bright.oninput = function () { state.lights.i = parseFloat(bright.value); updateLights(); };
-    var vol = mk('input', { type: 'range', min: 0, max: 1.5, step: 0.05, value: state.sound.vol, style: 'flex:1' });
-    vol.oninput = function () { state.sound.vol = parseFloat(vol.value); saveOpts(); };
-    var simpleSound = mk('label', { style: rowStyle }, [mk('input', { type: 'checkbox', checked: state.sound.on }), 'Cockpit sound']);
-    simpleSound.firstChild.onchange = function () { state.sound.on = this.checked; saveOpts(); };
-    var credit = mk('div', { style: 'margin-top:10px;font-size:10px;opacity:.75;line-height:1.4' }, [
-      'Cockpit model "A320 Cockpit 2" by ',
-      mk('a', { href: CREATOR_URL, target: '_blank', rel: 'noopener', textContent: CREATOR, style: 'color:#8cc8ff' }), ' (',
-      mk('a', { href: MODEL_URL, target: '_blank', rel: 'noopener', textContent: 'Sketchfab', style: 'color:#8cc8ff' }), '), licensed under ',
-      mk('a', { href: LICENSE_URL, target: '_blank', rel: 'noopener', textContent: 'CC BY 4.0', style: 'color:#8cc8ff' }),
-      '. Changes: animations, instrument screens, levers, lights and sound added for GeoFS.'
-    ]);
-
-    var advanced = mk('details', { style: 'margin-top:10px;border-top:1px solid #444;padding-top:6px' }, [mk('summary', { textContent: 'Advanced / calibration', style: 'cursor:pointer;font-weight:600' })]);
-    [mk('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;margin-top:6px' }, [reloadModel, useId]), statusEl, placement, moveSec, screensSec, leverSec, lightsSec, soundSec,
-      mk('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px' }, [copyTune, copyDiag])].forEach(function (k) { advanced.appendChild(k); });
-
-    var body = mk('div', { style: 'max-height:70vh;overflow:auto' }, [
-      mk('div', { style: 'font-weight:600;font-size:13px' }, ['A320 Cockpit']),
-      mk('div', { style: rowStyle }, [simpleLight]),
-      mk('div', { style: rowStyle }, [mk('span', { textContent: 'Brightness', style: 'min-width:70px' }), bright]),
-      simpleSound,
-      mk('div', { style: rowStyle }, [mk('span', { textContent: 'Volume', style: 'min-width:70px' }), vol]),
-      credit, advanced
-    ]);
-    panel = mk('div', { style: 'position:fixed;display:none;z-index:1000001;background:rgba(20,24,24,.95);color:#eee;font:12px system-ui,sans-serif;padding:10px;border:1px solid #444;border-radius:6px;width:320px;max-width:92vw;box-shadow:0 4px 18px rgba(0,0,0,.5)' }, [body]);
-    panel.querySelectorAll('button').forEach(function (b) { b.style.cssText += ';font:inherit;background:#2a3330;color:#eee;border:1px solid #556;border-radius:3px;padding:3px 8px;cursor:pointer'; });
-    document.body.appendChild(panel);
-    setStatus();
-    createMenuButton();
-  }
-
-  // Menu button next to the GeoFS menu buttons (same place and style as the A350 STARTUP button).
-  function positionPanel(btn) {
-    var r = btn.getBoundingClientRect();
-    panel.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 336)) + 'px';
-    panel.style.bottom = Math.max(8, window.innerHeight - r.top + 8) + 'px';
-  }
-  function createMenuButton() {
-    var tries2 = 0;
-    var t = setInterval(function () {
-      tries2++;
-      if (document.getElementById('a320-cockpit-menu-button')) { clearInterval(t); return; }
-      var buttons = Array.prototype.slice.call(document.querySelectorAll('button'));
-      var find = function (txt) { return buttons.filter(function (b) { return (b.textContent || '').trim().toLowerCase() === txt; })[0]; };
-      var ref = document.getElementById('a350-startup-menu-button') || find('camera') || find('location') || find('aircraft');
-      if (ref) {
-        clearInterval(t);
-        var btn = document.createElement('button');
-        btn.id = 'a320-cockpit-menu-button'; btn.type = 'button'; btn.className = 'mdl-button mdl-js-button';
-        btn.textContent = 'COCKPIT'; btn.style.cssText = 'position:relative;z-index:1000000;white-space:nowrap';
-        btn.addEventListener('click', function (ev) {
-          ev.preventDefault(); ev.stopPropagation();
-          var open = panel.style.display === 'none';
-          panel.style.display = open ? 'block' : 'none';
-          if (open) positionPanel(btn);
-        });
-        ref.insertAdjacentElement('afterend', btn);
-        if (window.componentHandler && window.componentHandler.upgradeElement) { try { window.componentHandler.upgradeElement(btn); } catch (e) {} }
-        document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') panel.style.display = 'none'; });
-      } else if (tries2 > 120) { clearInterval(t); }
-    }, 500);
-  }
+  // ---------- status (the former COCKPIT menu has been removed in 10.17) ----------
+  var statusEl = null;
+  function setStatus() {}
 
   // ---------- start ----------
   var tries = 0;
@@ -898,11 +1040,13 @@
     if (window.geofs && geofs.aircraft && geofs.aircraft.instance && geofs.aircraft.instance.loadCockpit && document.body) {
       clearInterval(timer);
       install();
-      buildPanel();
       loadFromGithub().catch(function () {});
       setInterval(function () { try { tickAudio(); } catch (e) {} }, 200);
       installPickLog();
-      window.A320CP = { state: state, applyTune: applyTune, diagnostics: diagnostics, audio: audioFx };
+      installEfbCalibration();
+      // Start the visibility guards right away, independent of when the cockpit loads.
+      try { startWatchdog(); hookPreRender(); } catch (e) { log('guards failed', e); }
+      window.A320CP = { state: state, applyTune: applyTune, diagnostics: diagnostics, audio: audioFx, efbCalibration: efbCalibration, efbUi: efbUi };
     } else if (tries > 240) { clearInterval(timer); }
   }, 500);
 })();
