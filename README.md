@@ -1,4 +1,4 @@
-# GeoFS A320 Cockpit – Official 10.17
+# GeoFS A320 Cockpit – Official 10.22
 
 A custom Airbus A320 cockpit modification for GeoFS, featuring a 3D cockpit model, interactive instrument displays and an onboard EFB (Electronic Flight Bag).
 
@@ -45,7 +45,7 @@ Position values use cockpit model coordinates. Rotation values are in degrees.
 
 ## Version
 
-**Official version: 10.17**
+**Official version: 10.22**
 
 The cockpit configuration is controlled through the EFB. The separate COCKPIT menu button has been removed.
 
