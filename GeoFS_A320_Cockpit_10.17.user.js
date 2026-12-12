@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         GeoFS A320 Cockpit (Official) 10.17
+// @name         GeoFS A320 Cockpit (Official) 10.22
 // @namespace    https://github.com/
-// @version      10.17
-// @description  GeoFS A320 Cockpit 2 with all cockpit settings controlled through the EFB.
+// @version      10.22
+// @description  GeoFS A320 Cockpit 2 with all cockpit settings controlled through the EFB (optional COCKPIT menu button).
 // @match        https://beta.geo-fs.com/geofs.php?a=22*
 // @grant        none
 // @run-at       document-start
@@ -20,7 +20,7 @@
 
   var MODEL_URL = 'https://sketchfab.com/3d-models/a320-cockpit-2-5fb0c671a91042c1a9d8f2cf3e2df021';
   var LICENSE_URL = 'https://creativecommons.org/licenses/by/4.0/';
-  var SCRIPT_VERSION = '10.17';
+  var SCRIPT_VERSION = '10.22';
   var CREATOR = 'davidmarton1987';
   var CREATOR_URL = 'https://sketchfab.com/davidmarton1987';
   var CREDIT = 'Cockpit model "A320 Cockpit 2" by ' + CREATOR + ', licensed under CC BY 4.0. Changes: animations, instrument screens, levers, lights and sound added for GeoFS.';
@@ -34,14 +34,14 @@
   // coordinates, ss is the panel size, tilt/yaw turn the panel.
   // Child parts sit in the cockpit frame, which is turned -90 degrees around Z compared with the world,
   // so a model point (x, y, z) becomes the part position (z, x, y) * cs, and a panel needs yaw +90 to face the pilot.
-  var DEFAULT_SCREENS = { on: true, ss: 0.2, extraSs: 0.13, cs: 3.3, tilt: 16, yaw: 270, pfd1: [-0.134, 0.087, 0.435], pfd2: [0.127, 0.087, 0.435], nav1: [-0.092, 0.1, 0.46], eng: [-0.017, 0.1, 0.46], nav2: [0.054, 0.1, 0.46], nav1Rotation: [16, 0, 270], engRotation: [16, 0, 270], nav2Rotation: [16, 0, 270], nav1Size: 0.18, engSize: 0.19, nav2Size: 0.18 };
+  var DEFAULT_SCREENS = { on: true, ss: 0.2, extraSs: 0.13, cs: 3.3, tilt: 16, yaw: 270, pfd1: [-0.134, 0.087, 0.435], pfd2: [0.127, 0.087, 0.435], pfd1Rotation: [16, 0, 270], pfd2Rotation: [16, 0, 270], pfd1Size: 0.2, pfd2Size: 0.2, nav1: [-0.092, 0.1, 0.46], eng: [-0.017, 0.1, 0.46], nav2: [0.054, 0.1, 0.46], nav1Rotation: [16, 0, 270], engRotation: [16, 0, 270], nav2Rotation: [16, 0, 270], nav1Size: 0.18, engSize: 0.19, nav2Size: 0.18 };
   // EFB placement uses the same model coordinates as the cockpit labeler. Adjust it live from the EFB.
   var DEFAULT_EFB = { on: true, position: [-0.2, 0.128, 0.57], rotation: [15, 3, 200], scale: 0.17 };
   // Throttle and flap levers are generated here (the model has none). Positions are model coordinates of the pivot.
   var DEFAULT_LEVERS = { on: true, ls: 0.3, lrot: [0, 0, 0], thrL: [-0.011, -0.012, 0.5256], thrR: [0.011, -0.012, 0.5256], flaps: [0.040, -0.010, 0.545], thrAngle: 40, thrIdle: 8, flapStep: 12 };
   // Two ceiling spotlights in model coordinates, both aiming at "aim". i: strength, r: reach.
   var DEFAULT_LIGHTS = { on: false, i: 1, r: 3.75, l1: [-0.03, -0.84, 0.62], l2: [0.12, 0.31, 0.62], aim: [0.04, 0.03, 0.5] };
-  var DEFAULT_SOUND = { on: true, cutoff: 1800, vol: 0.9, wind: 0.6, ac: 0.6, rumble: 3 };
+  var DEFAULT_SOUND = { mode: 'auto', cutoff: 1800, vol: 0.9, wind: 0.6, ac: 0.6, rumble: 3 };
 
   function lsGet(k) { try { var s = localStorage.getItem('a320cp-' + k); return s ? JSON.parse(s) : null; } catch (e) { return null; } }
   function lsSet(k, v) { try { localStorage.setItem('a320cp-' + k, JSON.stringify(v)); } catch (e) {} }
@@ -52,16 +52,24 @@
     return o;
   }
 
+  // PFDs now have their own rotation/size like the other displays; older saves used the shared tilt/yaw/ss values.
+  function withPfdCalibration(r, saved) {
+    ['pfd1', 'pfd2'].forEach(function (k) {
+      if (!saved || !saved[k + 'Rotation']) r[k + 'Rotation'] = [r.tilt, 0, r.yaw];
+      if (!saved || saved[k + 'Size'] == null) r[k + 'Size'] = r.ss;
+    });
+    return r;
+  }
   function loadScreenSettings() {
     var current = lsGet('screens17');
-    if (current) return merge(DEFAULT_SCREENS, current);
+    if (current) return withPfdCalibration(merge(DEFAULT_SCREENS, current), current);
     // Migrate only the PFD/general settings from 10.16. The three new displays use
     // the official 10.17 calibration unless the user has already saved 10.17 values.
     var old = lsGet('screens2') || {}, migrated = {};
     ['on', 'ss', 'cs', 'tilt', 'yaw', 'pfd1', 'pfd2'].forEach(function (k) {
       if (Object.prototype.hasOwnProperty.call(old, k) && old[k] !== undefined) migrated[k] = old[k];
     });
-    return merge(DEFAULT_SCREENS, migrated);
+    return withPfdCalibration(merge(DEFAULT_SCREENS, migrated), migrated);
   }
 
   var state = {
@@ -73,11 +81,19 @@
     levers: merge(DEFAULT_LEVERS, lsGet('levers2')),
     lights: merge(DEFAULT_LIGHTS, lsGet('lights10')),
     sound: merge(DEFAULT_SOUND, lsGet('sound')),
+    coldDark: false, lightsBeforeCold: false,
+    ui: merge({ menuButton: false }, lsGet('ui18')),
     loaded: false, pickLog: false, showOutside: false, reloadOnExit: false, lastMode: null, lastReload: 0
   };
-  function saveOpts() { lsSet('tune2', state.tune); lsSet('screens17', state.screens); lsSet('efb11', state.efb); lsSet('levers2', state.levers); lsSet('lights10', state.lights); lsSet('sound', state.sound); }
+  function saveOpts() { lsSet('tune2', state.tune); lsSet('screens17', state.screens); lsSet('efb11', state.efb); lsSet('levers2', state.levers); lsSet('lights10', state.lights); lsSet('sound', state.sound); lsSet('ui18', state.ui); }
   // Every script/game start begins with cockpit lighting OFF; keep the other saved light settings.
   state.lights.on = false;
+  // Older versions stored sound on/off; AUTO = muffled only in the cockpit view, INSIDE = always muffled, OUTSIDE = never muffled, OFF = sound effects off.
+  if (['auto', 'inside', 'outside', 'off'].indexOf(state.sound.mode) === -1) state.sound.mode = 'auto';
+  if (state.sound.on === false && !(lsGet('sound') || {}).mode) state.sound.mode = 'off';
+  delete state.sound.on;
+  var SOUND_MODES = ['auto', 'inside', 'outside', 'off'];
+  function soundModeStep(d) { var i = SOUND_MODES.indexOf(state.sound.mode); state.sound.mode = SOUND_MODES[(i + (d || 1) + SOUND_MODES.length) % SOUND_MODES.length]; saveOpts(); }
   saveOpts();
   function rad(d) { return d * Math.PI / 180; }
 
@@ -124,7 +140,7 @@
     if (!audioFx.chain) return;
     var ctx = audioFx.ctx, now = ctx.currentTime, s = state.sound, v = (window.geofs && geofs.animation && geofs.animation.values) || {};
     var inside = !!(window.geofs && geofs.camera && geofs.camera.currentModeName === 'cockpit');
-    var on = !!(s.on && inside);
+    var on = s.mode === 'inside' || (s.mode === 'auto' && inside);
     if (!audioFx.amb && ctx.state === 'running') { try { audioFx.amb = buildAmbience(ctx); } catch (e) { log('ambience failed', e); } }
     audioFx.chain.lp.frequency.setTargetAtTime(on ? s.cutoff : 22000, now, 0.12);
     audioFx.chain.out.gain.setTargetAtTime(on ? s.vol : 1, now, 0.12);
@@ -240,35 +256,72 @@
     ctx.fillStyle = '#9fb3bd'; ctx.font = 'bold 15px sans-serif'; ctx.textAlign = 'right'; ctx.fillText(title, 490, 38);
   }
   function efbFormat(v, digits) { return Number(v).toFixed(digits); }
-  function efbDrawAdjustPage(ctx, title, obj, posKey, rotKey, sizeKey, selected) {
-    efbHeader(ctx, title);
-    efbButton(ctx, 18, 76, 86, 34, 'BACK', false);
-    if (selected) {
-      efbButton(ctx, 118, 76, 92, 34, 'NAV 1', selected === 'nav1');
-      efbButton(ctx, 216, 76, 92, 34, 'ENG', selected === 'eng');
-      efbButton(ctx, 314, 76, 92, 34, 'NAV 2', selected === 'nav2');
+  // Displays whose position / rotation / size can be calibrated on the EFB.
+  var DISPLAY_ORDER = ['pfd1', 'pfd2', 'nav1', 'eng', 'nav2'];
+  var DISPLAY_LABEL = { pfd1: 'PFD 1', pfd2: 'PFD 2', nav1: 'NAV 1', eng: 'ENG', nav2: 'NAV 2' };
+  function displayKeys(k) { return [k, k + 'Rotation', k + 'Size']; }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  // Settings pages with one row per value: label, text value, and an adjust function (direction -1 / +1).
+  var EFB_LISTS = {
+    sound: {
+      title: 'SOUND SETUP',
+      rows: [
+        { label: 'SOUND MODE', get: function () { return state.sound.mode.toUpperCase(); }, adj: function (d) { soundModeStep(d); } },
+        { label: 'VOLUME', get: function () { return state.sound.vol.toFixed(2); }, adj: function (d) { state.sound.vol = clamp(state.sound.vol + d * 0.05, 0, 1.5); } },
+        { label: 'MUFFLING (Hz)', get: function () { return String(Math.round(state.sound.cutoff)); }, adj: function (d) { state.sound.cutoff = clamp(state.sound.cutoff + d * 100, 300, 20000); } },
+        { label: 'WIND', get: function () { return state.sound.wind.toFixed(1); }, adj: function (d) { state.sound.wind = clamp(state.sound.wind + d * 0.1, 0, 2); } },
+        { label: 'AIR CONDITIONING', get: function () { return state.sound.ac.toFixed(1); }, adj: function (d) { state.sound.ac = clamp(state.sound.ac + d * 0.1, 0, 2); } },
+        { label: 'ENGINE RUMBLE', get: function () { return state.sound.rumble.toFixed(1); }, adj: function (d) { state.sound.rumble = clamp(state.sound.rumble + d * 0.1, 0, 6); } }
+      ],
+      reset: function () { state.sound = merge(DEFAULT_SOUND, null); }
+    },
+    settings: {
+      title: 'SETTINGS',
+      rows: [
+        { label: 'COCKPIT MENU BUTTON', get: function () { return state.ui.menuButton ? 'ON' : 'OFF'; }, adj: function () { state.ui.menuButton = !state.ui.menuButton; saveOpts(); syncMenuButton(); } },
+        { label: 'COLD & DARK', get: function () { return state.coldDark ? 'ON' : 'OFF'; }, adj: function () { setColdDark(!state.coldDark); } },
+        { label: 'COCKPIT LIGHTS', get: function () { return state.lights.on ? 'ON' : 'OFF'; }, adj: function () { setLights(!state.lights.on); } },
+        { label: 'LIGHT INTENSITY', get: function () { return state.lights.i.toFixed(2); }, adj: function (d) { state.lights.i = clamp(state.lights.i + d * 0.1, 0.1, 3); updateLights(); } },
+        { label: 'LIGHT REACH', get: function () { return state.lights.r.toFixed(2); }, adj: function (d) { state.lights.r = clamp(state.lights.r + d * 0.25, 0.5, 8); updateLights(); } }
+      ],
+      reset: function () { state.ui.menuButton = false; syncMenuButton(); state.lights.i = DEFAULT_LIGHTS.i; state.lights.r = DEFAULT_LIGHTS.r; updateLights(); }
     }
-    efbButton(ctx, 420, 76, 74, 34, 'RESET', false);
-    var rows = [
-      { label: 'POSITION X', value: obj[posKey][0], digits: 3 },
-      { label: 'POSITION Y', value: obj[posKey][1], digits: 3 },
-      { label: 'POSITION Z', value: obj[posKey][2], digits: 3 },
-      { label: 'ROTATION X', value: obj[rotKey][0], digits: 0, suffix: '°' },
-      { label: 'ROTATION Y', value: obj[rotKey][1], digits: 0, suffix: '°' },
-      { label: 'ROTATION Z', value: obj[rotKey][2], digits: 0, suffix: '°' },
-      { label: 'SIZE', value: obj[sizeKey], digits: 2 }
-    ];
+  };
+  // Shared button geometry of the setup pages (canvas pixels).
+  var EFB_BACK = [10, 76, 62, 34], EFB_RESET = [420, 76, 82, 34];
+  function efbSelX(i) { return 78 + i * 68; }
+  function efbHitBox(pt, b) { return efbHit(pt, b[0], b[1], b[2], b[3]); }
+  function efbDrawRows(ctx, rows) {
     rows.forEach(function (r, i) {
       var y = 132 + i * 49;
       if (i % 2 === 0) { ctx.fillStyle = 'rgba(255,255,255,.035)'; ctx.fillRect(16, y - 5, 480, 43); }
       ctx.textAlign = 'left'; ctx.fillStyle = '#dce7ec'; ctx.font = 'bold 15px sans-serif'; ctx.fillText(r.label, 26, y + 21);
-      ctx.textAlign = 'center'; ctx.fillStyle = '#9edbbd'; ctx.font = '17px monospace';
-      ctx.fillText(efbFormat(r.value, r.digits) + (r.suffix || ''), 270, y + 21);
-      efbButton(ctx, 348, y, 52, 34, '−', false);
-      efbButton(ctx, 430, y, 52, 34, '+', false);
+      ctx.textAlign = 'center'; ctx.fillStyle = '#9edbbd'; ctx.font = '17px monospace'; ctx.fillText(r.value, 300, y + 21);
+      efbButton(ctx, 380, y, 52, 34, '−', false);
+      efbButton(ctx, 440, y, 52, 34, '+', false);
     });
+  }
+  function efbDrawAdjustPage(ctx, title, obj, posKey, rotKey, sizeKey, selected) {
+    efbHeader(ctx, title);
+    efbButton(ctx, EFB_BACK[0], EFB_BACK[1], EFB_BACK[2], EFB_BACK[3], 'BACK', false);
+    if (selected) DISPLAY_ORDER.forEach(function (k, i) { efbButton(ctx, efbSelX(i), 76, 62, 34, DISPLAY_LABEL[k], selected === k); });
+    efbButton(ctx, EFB_RESET[0], EFB_RESET[1], EFB_RESET[2], EFB_RESET[3], 'RESET', false);
+    efbDrawRows(ctx, [
+      { label: 'POSITION X', value: efbFormat(obj[posKey][0], 3) }, { label: 'POSITION Y', value: efbFormat(obj[posKey][1], 3) },
+      { label: 'POSITION Z', value: efbFormat(obj[posKey][2], 3) }, { label: 'ROTATION X', value: efbFormat(obj[rotKey][0], 0) + '°' },
+      { label: 'ROTATION Y', value: efbFormat(obj[rotKey][1], 0) + '°' }, { label: 'ROTATION Z', value: efbFormat(obj[rotKey][2], 0) + '°' },
+      { label: 'SIZE', value: efbFormat(obj[sizeKey], 2) }
+    ]);
     ctx.textAlign = 'center'; ctx.fillStyle = '#8fa8b6'; ctx.font = '12px sans-serif';
     ctx.fillText('Tap − / + to adjust. Position: model coordinates · Rotation: degrees', 256, 490);
+  }
+  function efbDrawListPage(ctx, def) {
+    efbHeader(ctx, def.title);
+    efbButton(ctx, EFB_BACK[0], EFB_BACK[1], EFB_BACK[2], EFB_BACK[3], 'BACK', false);
+    efbButton(ctx, EFB_RESET[0], EFB_RESET[1], EFB_RESET[2], EFB_RESET[3], 'RESET', false);
+    efbDrawRows(ctx, def.rows.map(function (r) { return { label: r.label, value: r.get() }; }));
+    ctx.textAlign = 'center'; ctx.fillStyle = '#8fa8b6'; ctx.font = '12px sans-serif';
+    ctx.fillText('Tap − / + to change. Switches toggle with either button.', 256, 490);
   }
   function renderEfb(part) {
     var api = part && part.canvasAPI, ctx = api && api.context;
@@ -280,11 +333,14 @@
     if (efbUi.page === 'home') {
       efbHeader(ctx, 'COCKPIT CONTROL');
       efbButton(ctx, 22, 82, 224, 82, 'COCKPIT LIGHTS  ' + (state.lights.on ? 'ON' : 'OFF'), state.lights.on);
-      efbButton(ctx, 266, 82, 224, 82, 'COCKPIT SOUNDS  ' + (state.sound.on ? 'ON' : 'OFF'), state.sound.on);
+      efbButton(ctx, 266, 82, 224, 82, 'SOUND  ' + state.sound.mode.toUpperCase(), state.sound.mode !== 'off');
       efbButton(ctx, 22, 176, 224, 42, 'DISPLAY SETUP', false);
       efbButton(ctx, 266, 176, 224, 42, 'EFB POSITION / SIZE', false);
       efbSlider(ctx, 'LIGHT INTENSITY', 278, state.lights.i, 0.1, 3);
+      efbButton(ctx, 22, 306, 224, 44, 'SOUND SETUP', false);
+      efbButton(ctx, 266, 306, 224, 44, 'SETTINGS', false);
       efbSlider(ctx, 'SOUND VOLUME', 390, state.sound.vol, 0, 1.5);
+      efbButton(ctx, 22, 408, 468, 34, state.coldDark ? 'POWER ON  -  switch everything on' : 'COLD & DARK  -  lights and screens off', state.coldDark);
       ctx.textAlign = 'left'; ctx.fillStyle = '#e5edf2'; ctx.font = '10px sans-serif';
       var cx = 26;
       function credit(text, x, y, linked) {
@@ -300,11 +356,12 @@
       credit('. Changes: animations, instruments,', cx, 472, false);
       ctx.fillStyle = '#e5edf2'; ctx.fillText('screens, levers, lights and sound added for GeoFS.', 26, 486);
     } else if (efbUi.page === 'displays') {
-      var keys = { nav1: ['nav1', 'nav1Rotation', 'nav1Size'], eng: ['eng', 'engRotation', 'engSize'], nav2: ['nav2', 'nav2Rotation', 'nav2Size'] };
-      var cfg = keys[efbUi.selectedDisplay] || keys.nav1;
+      var cfg = displayKeys(DISPLAY_ORDER.indexOf(efbUi.selectedDisplay) === -1 ? 'nav1' : efbUi.selectedDisplay);
       efbDrawAdjustPage(ctx, 'DISPLAY SETUP', state.screens, cfg[0], cfg[1], cfg[2], efbUi.selectedDisplay);
     } else if (efbUi.page === 'efb') {
       efbDrawAdjustPage(ctx, 'EFB POSITION / SIZE', state.efb, 'position', 'rotation', 'scale', null);
+    } else if (EFB_LISTS[efbUi.page]) {
+      efbDrawListPage(ctx, EFB_LISTS[efbUi.page]);
     }
     ctx.restore();
   }
@@ -326,10 +383,11 @@
     if (part) renderEfb(part);
   }
   function efbAdjustValue(page, display, row, direction) {
+    if (EFB_LISTS[page]) { var rw = EFB_LISTS[page].rows[row]; if (rw) rw.adj(direction); saveOpts(); return; }
     var step = row < 3 ? 0.001 : (row < 6 ? 1 : 0.01);
     if (page === 'displays') {
-      var cfg = { nav1: ['nav1', 'nav1Rotation', 'nav1Size'], eng: ['eng', 'engRotation', 'engSize'], nav2: ['nav2', 'nav2Rotation', 'nav2Size'] }[display];
-      if (!cfg) return;
+      if (DISPLAY_ORDER.indexOf(display) === -1) return;
+      var cfg = displayKeys(display);
       if (row < 3) state.screens[cfg[0]][row] += direction * step;
       else if (row < 6) state.screens[cfg[1]][row - 3] += direction * step;
       else state.screens[cfg[2]] = Math.max(0.02, state.screens[cfg[2]] + direction * step);
@@ -350,7 +408,7 @@
       state.efb.position = DEFAULT_EFB.position.slice();
       state.efb.rotation = DEFAULT_EFB.rotation.slice();
       state.efb.scale = DEFAULT_EFB.scale;
-    }
+    } else if (EFB_LISTS[efbUi.page]) { EFB_LISTS[efbUi.page].reset(); saveOpts(); return; }
     saveOpts(); applyScreens();
   }
   function efbLocalFromEvent(ev, scene, model) {
@@ -376,9 +434,12 @@
     var pt = efbLocalToCanvas(hit.local), x = pt.x, y = pt.y, page = efbUi.page;
     if (page === 'home') {
       if (efbHit(pt, 22, 82, 224, 82)) { setLights(!state.lights.on); }
-      else if (efbHit(pt, 266, 82, 224, 82)) { state.sound.on = !state.sound.on; saveOpts(); }
+      else if (efbHit(pt, 266, 82, 224, 82)) { soundModeStep(1); }
       else if (efbHit(pt, 22, 176, 224, 42)) { efbUi.page = 'displays'; }
       else if (efbHit(pt, 266, 176, 224, 42)) { efbUi.page = 'efb'; }
+      else if (efbHit(pt, 22, 306, 224, 44)) { efbUi.page = 'sound'; }
+      else if (efbHit(pt, 266, 306, 224, 44)) { efbUi.page = 'settings'; }
+      else if (efbHit(pt, 22, 408, 468, 34)) { setColdDark(!state.coldDark); }
       else if (Math.abs(y - 278) <= 16 && x >= 52 && x <= 460) { efbCalibration.dragging = 'brightness'; efbSetSlider('brightness', hit.local); }
       else if (Math.abs(y - 390) <= 16 && x >= 52 && x <= 460) { efbCalibration.dragging = 'volume'; efbSetSlider('volume', hit.local); }
       else if (efbHit(pt, 0, 448, 512, 18)) {
@@ -386,17 +447,17 @@
         else if (x >= 320 && x <= 390) window.open(MODEL_URL, '_blank', 'noopener');
       } else if (efbHit(pt, 0, 462, 512, 20) && x >= 80 && x <= 165) window.open(LICENSE_URL, '_blank', 'noopener');
       else return false;
-    } else if (page === 'displays' || page === 'efb') {
-      if (efbHit(pt, 18, 76, 86, 34)) { efbUi.page = 'home'; }
-      else if (page === 'displays' && efbHit(pt, 118, 76, 92, 34)) { efbUi.selectedDisplay = 'nav1'; }
-      else if (page === 'displays' && efbHit(pt, 216, 76, 92, 34)) { efbUi.selectedDisplay = 'eng'; }
-      else if (page === 'displays' && efbHit(pt, 314, 76, 92, 34)) { efbUi.selectedDisplay = 'nav2'; }
-      else if (efbHit(pt, 420, 76, 74, 34)) { efbResetPage(); }
+    } else if (page === 'displays' || page === 'efb' || EFB_LISTS[page]) {
+      var list = EFB_LISTS[page], nRows = list ? list.rows.length : 7, sel = -1;
+      if (page === 'displays') DISPLAY_ORDER.forEach(function (k, i) { if (efbHit(pt, efbSelX(i), 76, 62, 34)) sel = i; });
+      if (efbHitBox(pt, EFB_BACK)) { efbUi.page = 'home'; }
+      else if (sel !== -1) { efbUi.selectedDisplay = DISPLAY_ORDER[sel]; }
+      else if (efbHitBox(pt, EFB_RESET)) { efbResetPage(); }
       else {
         var row = Math.round((y - 149) / 49);
-        if (row < 0 || row > 6 || Math.abs(y - (132 + row * 49 + 17)) > 22) return false;
-        if (efbHit(pt, 348, 132 + row * 49, 52, 34)) efbAdjustValue(page, efbUi.selectedDisplay, row, -1);
-        else if (efbHit(pt, 430, 132 + row * 49, 52, 34)) efbAdjustValue(page, efbUi.selectedDisplay, row, 1);
+        if (row < 0 || row >= nRows || Math.abs(y - (132 + row * 49 + 17)) > 22) return false;
+        if (efbHit(pt, 380, 132 + row * 49, 52, 34)) efbAdjustValue(page, efbUi.selectedDisplay, row, -1);
+        else if (efbHit(pt, 440, 132 + row * 49, 52, 34)) efbAdjustValue(page, efbUi.selectedDisplay, row, 1);
         else return false;
       }
     } else return false;
@@ -527,8 +588,8 @@
     ];
     if (state.levers.on) parts = parts.concat(leverParts());
     if (state.screens.on) {
-      parts = parts.concat(includeParts(PFD_SCREEN_NAMES[0], '3d-AirbusPFD', screenOver(state.screens.pfd1)));
-      parts = parts.concat(includeParts(PFD_SCREEN_NAMES[1], '3d-AirbusPFD', screenOver(state.screens.pfd2)));
+      parts = parts.concat(includeParts(PFD_SCREEN_NAMES[0], '3d-AirbusPFD', screenOver(state.screens.pfd1, state.screens.pfd1Size, state.screens.pfd1Rotation)));
+      parts = parts.concat(includeParts(PFD_SCREEN_NAMES[1], '3d-AirbusPFD', screenOver(state.screens.pfd2, state.screens.pfd2Size, state.screens.pfd2Rotation)));
       if (registerExtraDisplayIncludes()) {
         parts = parts.concat(includeParts(EXTRA_SCREEN_NAMES[0], '3d-A320NAV1', screenOver(state.screens.nav1, state.screens.nav1Size, state.screens.nav1Rotation)));
         parts = parts.concat(includeParts(EXTRA_SCREEN_NAMES[1], '3d-A320ENG', screenOver(state.screens.eng, state.screens.engSize, state.screens.engRotation)));
@@ -588,7 +649,7 @@
   function applyScreens() {
     var inst = geofs.aircraft.instance, s = state.screens, L = state.levers;
     [
-      [PFD_SCREEN_NAMES[0], s.pfd1, s.ss], [PFD_SCREEN_NAMES[1], s.pfd2, s.ss],
+      [PFD_SCREEN_NAMES[0], s.pfd1, s.pfd1Size, s.pfd1Rotation], [PFD_SCREEN_NAMES[1], s.pfd2, s.pfd2Size, s.pfd2Rotation],
       [EXTRA_SCREEN_NAMES[0], s.nav1, s.nav1Size, s.nav1Rotation], [EXTRA_SCREEN_NAMES[1], s.eng, s.engSize, s.engRotation], [EXTRA_SCREEN_NAMES[2], s.nav2, s.nav2Size, s.nav2Rotation]
     ].forEach(function (d) {
       var p = inst.parts && inst.parts[d[0]]; if (!p || !p.object3d || !d[1]) return;
@@ -671,7 +732,8 @@
     SCREEN_NAMES.concat([EFB_NAME], LEVER_NAMES).forEach(function (n) {
       var p = inst.parts[n]; if (!p || !p.object3d) return;
       try {
-        if (!showAll && p.object3d.visible !== false) { p.object3d.setVisibility(false); p.visible = false; }
+        var dark = state.coldDark && SCREEN_NAMES.indexOf(n) !== -1;
+        if ((!showAll || dark) && p.object3d.visible !== false) { p.object3d.setVisibility(false); p.visible = false; }
         else if (showAll && p.object3d.visible === false && LEVER_NAMES.indexOf(n) !== -1 && state.levers.on) { p.object3d.setVisibility(true); p.visible = true; }
       } catch (e) {}
     });
@@ -679,7 +741,7 @@
     SCREEN_NAMES.forEach(function (n) {
       var p = inst.parts[n]; if (!p || !p.object3d) return;
       try {
-        if (showAll && p.object3d.visible === false) p.object3d.setVisibility(true);
+        if (showAll && !state.coldDark && p.object3d.visible === false) p.object3d.setVisibility(true);
         if (p.rendererInstance && !p.rendererInstance.exported && p.animations) {
           var a = p.animations.filter(function (x) { return x.type === 'render'; })[0];
           if (a && a.currentValue == null) a.currentValue = undefined;
@@ -761,12 +823,23 @@
     } catch (e) {}
     return out;
   }
+  function exteriorNodeNames(inst) {
+    var keep = {};
+    Object.keys(inst.parts || {}).forEach(function (k) {
+      var p = inst.parts[k];
+      if (!p || isOurPart(k) || p.parent === 'cockpit' || p.__a320hidden) return;
+      keep[k] = 1; if (p.node) keep[p.node] = 1;
+    });
+    return keep;
+  }
   function hideStockNodes(inst) {
     var r = inst.parts.root, m = (r && r['3dmodel'] && r['3dmodel']._model) || (inst.models && inst.models[0]); if (!m || !m.getNode) return;
     if (!stockDesc || stockDesc.model !== m || stockDesc.n !== STOCK_NODES.length) { stockDesc = { model: m, n: STOCK_NODES.length, names: subtreeNames(m, STOCK_NODES) }; log('stock cockpit subtree: ' + stockDesc.names.length + ' nodes'); }
     var names = STOCK_NODES.concat(stockDesc.names);
     Object.keys(inst.parts).forEach(function (k) { var p = inst.parts[k]; if (p && p.parent === 'cockpit' && !isOurPart(k)) names.push(p.node || k); });
-    names.forEach(function (n) { try { nodeHide(m.getNode(n), n, true); } catch (e) {} });
+    // Never hide a node that an exterior part of the aircraft uses (rudder, elevators, gear...): some variants (A321-232) share node names with the stock cockpit.
+    var keep = exteriorNodeNames(inst);
+    names.forEach(function (n) { if (keep[n]) return; try { nodeHide(m.getNode(n), n, true); } catch (e) {} });
   }
   var scCache = [], scTick = 0;
   function sceneStockCockpits() {
@@ -795,7 +868,7 @@
     ['cockpit'].concat(SCREEN_NAMES, [EFB_NAME], LEVER_NAMES).forEach(function (n) {
       var p = inst.parts[n], m = p && p['3dmodel'] && p['3dmodel']._model; if (!m) return;
       var want = showAll && (n === 'cockpit' || !p.object3d || p.object3d.visible !== false);
-      if (!showAll) want = false;
+      if (!showAll || (state.coldDark && SCREEN_NAMES.indexOf(n) !== -1)) want = false;
       if (m.show !== want) m.show = want;
     });
   }
@@ -889,6 +962,14 @@
     lightShader.setUniform('u_p1', c3(L.l1)); lightShader.setUniform('u_p2', c3(L.l2));
     lightShader.setUniform('u_d1', c3(dir(L.l1, L.aim))); lightShader.setUniform('u_d2', c3(dir(L.l2, L.aim)));
     lightShader.setUniform('u_r', L.r); lightShader.setUniform('u_i', L.i);
+  }
+  // Cold & dark: all lights and screens off except the EFB, which keeps its POWER ON button. POWER ON restores the lights and the screens.
+  function setColdDark(on) {
+    if (on === state.coldDark) return;
+    state.coldDark = on;
+    if (on) { state.lightsBeforeCold = state.lights.on; if (state.lights.on) setLights(false); }
+    else if (state.lightsBeforeCold) setLights(true);
+    try { reassert(); enforceModelShow(); } catch (e) {}
   }
   function setLights(on) {
     state.lights.on = on; saveOpts();
@@ -1029,9 +1110,204 @@
     });
   }
 
-  // ---------- status (the former COCKPIT menu has been removed in 10.17) ----------
+  // ---------- optional COCKPIT menu button with the detailed settings (switched on/off on the EFB or in the panel) ----------
   var statusEl = null;
   function setStatus() {}
+  function mk(tag, props, kids) {
+    var e = document.createElement(tag);
+    Object.keys(props || {}).forEach(function (k) { if (k === 'style') e.style.cssText = props[k]; else e[k] = props[k]; });
+    (kids || []).forEach(function (c) { e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+    return e;
+  }
+  function diagnostics() {
+    var inst = geofs.aircraft.instance, out = [];
+    out.push('script ' + SCRIPT_VERSION + ' aircraft id ' + (inst.aircraftRecord && inst.aircraftRecord.id) + ' camera ' + (geofs.camera && geofs.camera.currentModeName));
+    out.push('loaded ' + state.loaded + ' blocked ' + (state.blocked || 0) + ' ids ' + state.ids.join(','));
+    out.push(JSON.stringify({ tune: state.tune, screens: state.screens, efb: state.efb, levers: state.levers, lights: state.lights, sound: state.sound, ui: state.ui }));
+    try { out.push('parts: ' + Object.keys(inst.parts).map(function (k) { var p = inst.parts[k]; return k + (p.object3d && p.object3d.visible === false ? '(hidden)' : ''); }).join(',')); } catch (e) {}
+    return out.join('\n');
+  }
+  var menuPanel = null, menuBtn = null, menuTimer = null, menuRefresh = [];
+  function copyText(text, btn) {
+    function done(t) { var o = btn.textContent; btn.textContent = t; setTimeout(function () { btn.textContent = o; }, 1500); }
+    try { navigator.clipboard.writeText(text).then(function () { done('Copied'); }, function () { done('Copy failed'); }); } catch (e) { done('Copy failed'); }
+  }
+  // Advanced / calibration (as in the earlier versions): reload model, show from outside, enable aircraft, placement of the cockpit model.
+  function advancedSection(BTN, toggleBtn) {
+    var det = mk('details', { style: 'margin-top:10px;padding-top:8px;border-top:1px solid #3a4a46' }, [mk('summary', { textContent: 'Advanced', style: 'cursor:pointer;font-weight:600' })]);
+    var msg = mk('div', { style: 'margin-top:6px;opacity:.8;min-height:14px' });
+    function note(t) { msg.textContent = t; }
+    var reloadModel = mk('button', { textContent: 'Reload model from GitHub', style: BTN });
+    reloadModel.onclick = function () { reloadModel.disabled = true; note('Downloading...'); loadFromGithub().then(function () { note('Model downloaded. Press Apply to use it.'); }).catch(function (e) { note('Download failed: ' + e.message); }).then(function () { reloadModel.disabled = false; }); };
+    var useId = mk('button', { textContent: 'Enable for this aircraft', style: BTN });
+    useId.onclick = function () {
+      var id = String(geofs.aircraft.instance.aircraftRecord.id);
+      if (state.ids.indexOf(id) === -1) state.ids.push(id);
+      lsSet('ids', state.ids); note('Aircraft ' + id + ' enabled. Press Apply (reloads aircraft).');
+    };
+    function applyAndReload() {
+      var inst = geofs.aircraft.instance; saveOpts(); state.loaded = false;
+      try { inst.change(inst.id, null, true); note('Reloading aircraft...'); } catch (e) { log('reload failed', e); note('Could not reload automatically. Switch to another aircraft and back.'); }
+    }
+    var apply = mk('button', { textContent: 'Apply (reloads aircraft)', style: BTN + ';font-weight:600' }); apply.onclick = applyAndReload;
+    var grid = mk('div', { style: 'display:grid;grid-template-columns:auto 1fr auto 1fr;gap:4px 6px;align-items:center;margin-top:6px' });
+    function num(label, obj, key, step, live) {
+      var inp = mk('input', { type: 'number', value: obj[key], step: step, style: 'width:100%;box-sizing:border-box;background:#111;color:#eee;border:1px solid #555;padding:2px' });
+      inp.oninput = function () { var v = parseFloat(inp.value); if (isNaN(v)) return; obj[key] = v; saveOpts(); if (live) { try { applyTune(); } catch (e) {} } else note('Press Apply to use it.'); };
+      grid.appendChild(mk('label', { textContent: label })); grid.appendChild(inp); menuRefresh.push(function () { inp.value = obj[key]; });
+    }
+    [['Scale', 'scale', 0.05, true], ['Rot X°', 'rx', 90], ['Eye X', 'ex', 0.01], ['Rot Y°', 'ry', 90], ['Eye Y', 'ey', 0.01], ['Rot Z°', 'rz', 90], ['Eye Z', 'ez', 0.01], ['Offset X', 'dx', 0.1], ['Offset Y', 'dy', 0.1], ['Offset Z', 'dz', 0.1]].forEach(function (d) { num(d[0], state.tune, d[1], d[2], !!d[3]); });
+    function onOff(label, obj, key) { return toggleBtn(label + ' (needs Apply)', function () { return obj[key]; }, function (v) { obj[key] = v; saveOpts(); note('Press Apply to use it.'); }); }
+    function row(kids) { return mk('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;margin-top:6px' }, kids); }
+    var outside = toggleBtn('Show cockpit from outside', function () { return state.showOutside; }, function (v) { state.showOutside = v; try { reassert(); } catch (e) {} });
+    var copyS = mk('button', { textContent: 'Copy settings', style: BTN });
+    copyS.onclick = function () { copyText(JSON.stringify({ tune: state.tune, screens: state.screens, efb: state.efb, levers: state.levers, lights: state.lights, sound: state.sound }), copyS); };
+    [row([reloadModel, useId]), msg, mk('div', { style: 'margin-top:6px' }, [outside]), mk('div', { style: 'margin-top:6px;font-weight:600' }, ['Cockpit model placement']), grid, row([apply]),
+      mk('div', { style: 'margin-top:6px' }, [onOff('PFD / NAV / ENG screens', state.screens, 'on')]), mk('div', { style: 'margin-top:6px' }, [onOff('Throttle + flap levers', state.levers, 'on')]),
+      mk('div', { style: 'margin-top:6px' }, [onOff('EFB', state.efb, 'on')]), row([copyS])].forEach(function (k) { det.appendChild(k); });
+    return det;
+  }
+  function buildMenuPanel() {
+    if (menuPanel) return menuPanel;
+    var BTN = 'font:inherit;background:#2a3330;color:#eee;border:1px solid #556;border-radius:4px;padding:4px 10px;cursor:pointer';
+    function toggleBtn(label, get, set) {
+      var b = mk('button', { style: BTN + ';width:100%;text-align:left' });
+      function paint() { var on = get(); b.textContent = label + ': ' + (on ? 'ON' : 'OFF'); b.style.background = on ? '#245b49' : '#2a3330'; }
+      b.onclick = function () { set(!get()); paint(); };
+      paint(); menuRefresh.push(paint); return b;
+    }
+    function cycleBtn(label, get, step) {
+      var b = mk('button', { style: BTN + ';width:100%;text-align:left' });
+      function paint() { b.textContent = label + ': ' + get() + '  (tap to change)'; }
+      b.onclick = function () { step(); paint(); };
+      paint(); menuRefresh.push(paint); return b;
+    }
+    function slider(label, obj, key, min, max, step, after) {
+      var val = mk('span', { style: 'min-width:46px;text-align:right;color:#9edbbd' });
+      var inp = mk('input', { type: 'range', min: min, max: max, step: step, style: 'flex:1;min-width:0' });
+      function paint() { inp.value = obj()[key]; val.textContent = Number(obj()[key]).toFixed(step < 1 ? 2 : 0); }
+      inp.oninput = function () { obj()[key] = parseFloat(inp.value); val.textContent = Number(obj()[key]).toFixed(step < 1 ? 2 : 0); after(); };
+      paint(); menuRefresh.push(paint);
+      return mk('label', { style: 'display:flex;gap:8px;align-items:center;margin-top:6px' }, [mk('span', { textContent: label, style: 'min-width:92px' }), inp, val]);
+    }
+    function group(title, kids) { return mk('div', { style: 'margin-top:10px;padding-top:8px;border-top:1px solid #3a4a46' }, [mk('div', { textContent: title, style: 'font-weight:600;opacity:.8;font-size:11px;letter-spacing:.06em;text-transform:uppercase' })].concat(kids)); }
+    var close = mk('button', { textContent: '✕', style: BTN + ';padding:0 8px' });
+    close.onclick = function () { menuPanel.style.display = 'none'; };
+    var copyD = mk('button', { textContent: 'Copy diagnostics', style: BTN });
+    copyD.onclick = function () { try { copyText(diagnostics(), copyD); } catch (e) { copyD.textContent = 'Error'; } };
+    var updBtn = mk('button', { textContent: 'Check for updates', style: BTN });
+    updBtn.onclick = function () {
+      updBtn.textContent = 'Checking...';
+      checkForUpdates(true).then(function (r) { updBtn.textContent = r === 'latest' ? 'You have the latest version' : (r === 'failed' ? 'Check failed' : 'Update found'); setTimeout(function () { updBtn.textContent = 'Check for updates'; }, 2500); });
+    };
+    var link = function (t, h) { return mk('a', { href: h, target: '_blank', rel: 'noopener', textContent: t, style: 'color:#8cc8ff' }); };
+    var body = mk('div', { style: 'max-height:70vh;overflow:auto' }, [
+      mk('div', { style: 'display:flex;justify-content:space-between;align-items:center' }, [mk('div', { style: 'font-weight:700;font-size:14px' }, ['A320 Cockpit ', mk('span', { textContent: 'v' + SCRIPT_VERSION, style: 'font-weight:400;opacity:.6;font-size:11px' })]), close]),
+      group('Lights', [mk('div', { style: 'margin-top:6px' }, [toggleBtn('Cockpit lights', function () { return state.lights.on; }, function (v) { setLights(v); })]),
+        slider('Intensity', function () { return state.lights; }, 'i', 0.1, 3, 0.05, updateLights), slider('Reach', function () { return state.lights; }, 'r', 0.5, 8, 0.05, updateLights)]),
+      group('Power', [mk('div', { style: 'margin-top:6px' }, [toggleBtn('Cold & dark (lights + screens off)', function () { return state.coldDark; }, function (v) { setColdDark(v); })])]),
+      group('Sound', [mk('div', { style: 'margin-top:6px' }, [cycleBtn('Sound', function () { return state.sound.mode.toUpperCase(); }, function () { soundModeStep(1); }),
+          mk('div', { textContent: 'AUTO: muffled only in cockpit view. INSIDE: always muffled. OUTSIDE: never muffled. OFF: no sound effects.', style: 'margin-top:4px;opacity:.65;font-size:11px' })]),
+        slider('Volume', function () { return state.sound; }, 'vol', 0, 1.5, 0.05, saveOpts), slider('Muffling (Hz)', function () { return state.sound; }, 'cutoff', 300, 20000, 100, saveOpts),
+        slider('Wind', function () { return state.sound; }, 'wind', 0, 2, 0.05, saveOpts), slider('Air conditioning', function () { return state.sound; }, 'ac', 0, 2, 0.05, saveOpts),
+        slider('Engine rumble', function () { return state.sound; }, 'rumble', 0, 6, 0.1, saveOpts)]),
+      group('Menu', [mk('div', { style: 'margin-top:6px' }, [toggleBtn('COCKPIT button in menu', function () { return state.ui.menuButton; }, function (v) { state.ui.menuButton = v; saveOpts(); syncMenuButton(); })]),
+        mk('div', { textContent: 'Turn it back on from the EFB: SETTINGS.', style: 'margin-top:4px;opacity:.65;font-size:11px' }),
+        mk('div', { style: 'margin-top:8px;display:flex;flex-wrap:wrap;gap:6px' }, [copyD, updBtn])]),
+      advancedSection(BTN, toggleBtn),
+      mk('div', { style: 'margin-top:10px;font-size:10px;opacity:.75;line-height:1.4' }, ['Cockpit model "A320 Cockpit 2" by ', link('davidmarton1987', CREATOR_URL), ' (', link('Sketchfab', MODEL_URL), '), licensed under ', link('CC BY 4.0', LICENSE_URL), '. Changes: animations, instruments, screens, levers, lights and sound added for GeoFS.'])
+    ]);
+    menuPanel = mk('div', { style: 'position:fixed;display:none;z-index:1000001;background:rgba(20,24,24,.96);color:#eee;font:12px system-ui,sans-serif;padding:10px;border:1px solid #444;border-radius:8px;width:330px;max-width:92vw;box-shadow:0 4px 18px rgba(0,0,0,.5)' }, [body]);
+    document.body.appendChild(menuPanel);
+    return menuPanel;
+  }
+  function positionMenuPanel(btn) {
+    var r = btn.getBoundingClientRect();
+    menuPanel.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 346)) + 'px';
+    menuPanel.style.bottom = Math.max(8, window.innerHeight - r.top + 8) + 'px';
+  }
+  function removeMenuButton() {
+    if (menuTimer) { clearInterval(menuTimer); menuTimer = null; }
+    var b = document.getElementById('a320-cockpit-menu-button'); if (b && b.parentNode) b.parentNode.removeChild(b);
+    menuBtn = null; if (menuPanel) menuPanel.style.display = 'none';
+  }
+  function createMenuButton() {
+    if (menuTimer || document.getElementById('a320-cockpit-menu-button')) return;
+    var n = 0;
+    menuTimer = setInterval(function () {
+      n++;
+      if (!state.ui.menuButton) { clearInterval(menuTimer); menuTimer = null; return; }
+      var buttons = Array.prototype.slice.call(document.querySelectorAll('button'));
+      var find = function (txt) { return buttons.filter(function (b) { return (b.textContent || '').trim().toLowerCase() === txt; })[0]; };
+      var ref = document.getElementById('a350-startup-menu-button') || find('camera') || find('location') || find('aircraft');
+      if (ref) {
+        clearInterval(menuTimer); menuTimer = null;
+        var btn = document.createElement('button');
+        btn.id = 'a320-cockpit-menu-button'; btn.type = 'button'; btn.className = 'mdl-button mdl-js-button';
+        btn.textContent = 'COCKPIT'; btn.style.cssText = 'position:relative;z-index:1000000;white-space:nowrap';
+        btn.addEventListener('click', function (ev) {
+          ev.preventDefault(); ev.stopPropagation();
+          buildMenuPanel(); menuRefresh.forEach(function (f) { try { f(); } catch (e) {} });
+          var open = menuPanel.style.display === 'none';
+          menuPanel.style.display = open ? 'block' : 'none';
+          if (open) positionMenuPanel(btn);
+        });
+        ref.insertAdjacentElement('afterend', btn);
+        if (window.componentHandler && window.componentHandler.upgradeElement) { try { window.componentHandler.upgradeElement(btn); } catch (e) {} }
+        menuBtn = btn;
+      } else if (n > 120) { clearInterval(menuTimer); menuTimer = null; }
+    }, 500);
+  }
+  function syncMenuButton() { if (state.ui.menuButton) createMenuButton(); else removeMenuButton(); }
+  document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && menuPanel) menuPanel.style.display = 'none'; });
+
+  // ---------- update notice (config on GitHub; popup a few seconds after the game starts) ----------
+  // updates/updates.json in the GitHub repo says which version is the latest. If it is newer than this script, a popup appears
+  // UPDATE_POPUP_DELAY ms after the aircraft has loaded, every time the game starts, until the user presses DON'T SHOW AGAIN (saved per version).
+  var UPDATE_BASE = 'https://raw.githubusercontent.com/Vicke55/Assets-A320-cockpit/main/';
+  var UPDATE_CONFIG_URL = UPDATE_BASE + 'updates/updates.json';
+  var UPDATE_SCRIPT_URL = UPDATE_BASE + 'geofs-a320-cockpit.user.js';
+  var UPDATE_POPUP_DELAY = 15000;
+  function compareVersions(a, b) {
+    var x = String(a || '0').split('.').map(function (n) { return parseInt(n, 10) || 0; }), y = String(b || '0').split('.').map(function (n) { return parseInt(n, 10) || 0; });
+    for (var i = 0; i < Math.max(x.length, y.length); i++) { var d = (x[i] || 0) - (y[i] || 0); if (d) return d > 0 ? 1 : -1; }
+    return 0;
+  }
+  function closeUpdateModal() { var m = document.getElementById('a320-update-modal'); if (m && m.parentNode) m.parentNode.removeChild(m); }
+  function showUpdateModal(cfg, latest) {
+    if (document.getElementById('a320-update-modal') || !document.body) return;
+    var BTN = 'font:inherit;font-weight:600;color:#fff;background:#2a3330;border:1px solid #556;border-radius:6px;padding:8px 14px;cursor:pointer';
+    var url = String(cfg.url || UPDATE_SCRIPT_URL);
+    var kids = [mk('h2', { textContent: 'A320 Cockpit update available', style: 'margin:0 0 8px;font-size:18px' }),
+      mk('p', { textContent: 'Version ' + latest + ' is available. You are using version ' + SCRIPT_VERSION + '.', style: 'margin:0 0 8px' })];
+    if (cfg.message) kids.push(mk('p', { textContent: String(cfg.message), style: 'margin:0 0 8px;opacity:.9' }));
+    var changes = Array.isArray(cfg.changes) ? cfg.changes : [];
+    if (changes.length) {
+      kids.push(mk('div', { textContent: cfg.title ? String(cfg.title) : "What's new", style: 'font-weight:700;margin:6px 0 4px' }));
+      kids.push(mk('ul', { style: 'margin:0 0 10px;padding-left:20px;max-height:30vh;overflow:auto' }, changes.map(function (c) { return mk('li', { textContent: String(c), style: 'margin:2px 0' }); })));
+    }
+    var update = mk('button', { textContent: 'UPDATE', style: BTN + ';background:#245b49' });
+    update.onclick = function () { window.open(url, '_blank', 'noopener,noreferrer'); };
+    var close = mk('button', { textContent: 'CLOSE', style: BTN }); close.onclick = closeUpdateModal;
+    var never = mk('button', { textContent: "DON'T SHOW AGAIN", style: BTN + ';font-weight:400;opacity:.85' });
+    never.onclick = function () { lsSet('skipupdate', latest); closeUpdateModal(); };
+    kids.push(mk('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;margin-top:10px' }, [update, close, never]));
+    kids.push(mk('div', { textContent: 'UPDATE opens the new script; your userscript manager (Tampermonkey) offers to install it. Then reload GeoFS.', style: 'margin-top:8px;font-size:11px;opacity:.6' }));
+    var card = mk('div', { style: 'background:rgba(20,26,28,.98);color:#eee;border:1px solid #4a5a58;border-radius:10px;padding:18px 20px;width:420px;max-width:92vw;box-shadow:0 8px 30px rgba(0,0,0,.6)' }, kids);
+    document.body.appendChild(mk('div', { id: 'a320-update-modal', style: 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:1000002;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);font:14px system-ui,sans-serif' }, [card]));
+  }
+  // Resolves to 'update' (popup shown), 'latest', 'skipped' (dismissed for this version or switched off) or 'failed'. manual = ignore the dismissal.
+  function checkForUpdates(manual) {
+    return fetch(UPDATE_CONFIG_URL + '?t=' + Date.now(), { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status); return r.json();
+    }).then(function (cfg) {
+      if (cfg.enabled === false && !manual) return 'skipped';
+      var latest = String(cfg.latestVersion || '').trim();
+      if (!latest || compareVersions(latest, SCRIPT_VERSION) <= 0) return 'latest';
+      if (!manual && lsGet('skipupdate') === latest) return 'skipped';
+      showUpdateModal(cfg, latest); return 'update';
+    }).catch(function (e) { log('update check failed (continuing offline):', e); return 'failed'; });
+  }
 
   // ---------- start ----------
   var tries = 0;
@@ -1044,9 +1320,11 @@
       setInterval(function () { try { tickAudio(); } catch (e) {} }, 200);
       installPickLog();
       installEfbCalibration();
+      syncMenuButton();
+      setTimeout(function () { checkForUpdates(false); }, UPDATE_POPUP_DELAY);
       // Start the visibility guards right away, independent of when the cockpit loads.
       try { startWatchdog(); hookPreRender(); } catch (e) { log('guards failed', e); }
-      window.A320CP = { state: state, applyTune: applyTune, diagnostics: diagnostics, audio: audioFx, efbCalibration: efbCalibration, efbUi: efbUi };
+      window.A320CP = { state: state, applyTune: applyTune, diagnostics: diagnostics, audio: audioFx, efbCalibration: efbCalibration, efbUi: efbUi, syncMenuButton: syncMenuButton, checkForUpdates: checkForUpdates };
     } else if (tries > 240) { clearInterval(timer); }
   }, 500);
 })();
