@@ -26,9 +26,6 @@ A custom Airbus A320 cockpit modification for GeoFS, featuring a 3D cockpit mode
 4. Open GeoFS and load the supported A320 aircraft.
 5. The custom cockpit will load automatically.
 
-**Important:** The script is designed for the GeoFS beta website:
-[https://beta.geo-fs.com/geofs.php?a=22](https://beta.geo-fs.com/geofs.php?a=22)
-
 ## Configuration
 
 All cockpit settings are controlled through the EFB inside the cockpit.
