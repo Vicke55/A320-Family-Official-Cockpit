@@ -1,9 +1,11 @@
 // ==UserScript==
-// @name         GeoFS A320 Cockpit (Official) 10.22
+// @name         GeoFS A320 Cockpit (Official) 10.23
 // @namespace    https://github.com/
-// @version      10.22
+// @version      10.23
 // @description  GeoFS A320 Cockpit 2 with all cockpit settings controlled through the EFB (optional COCKPIT menu button).
-// @match        https://beta.geo-fs.com/geofs.php?a=22*
+// @match        https://www.geo-fs.com/geofs.php?v=4
+// @match        https://3.geo-fs.com/geofs.php
+// @match        https://www.geo-fs.com/geofs.php?a=22
 // @grant        none
 // @run-at       document-start
 // ==/UserScript==
@@ -20,12 +22,12 @@
 
   var MODEL_URL = 'https://sketchfab.com/3d-models/a320-cockpit-2-5fb0c671a91042c1a9d8f2cf3e2df021';
   var LICENSE_URL = 'https://creativecommons.org/licenses/by/4.0/';
-  var SCRIPT_VERSION = '10.22';
+  var SCRIPT_VERSION = '10.23';
   var CREATOR = 'davidmarton1987';
   var CREATOR_URL = 'https://sketchfab.com/davidmarton1987';
   var CREDIT = 'Cockpit model "A320 Cockpit 2" by ' + CREATOR + ', licensed under CC BY 4.0. Changes: animations, instrument screens, levers, lights and sound added for GeoFS.';
   // A318 / A319 / A320 / A321 family (ceo and neo)
-  var DEFAULT_IDS = ['22', '5156', '2878', '2879', '3140', '5847', '3534', '3011', '2871', '2865', '5086', '2870', '242', '4646'];
+  var DEFAULT_IDS = ['22', '5156', '2878', '2879', '3140', '5847', '3534', '3011', '2871', '2865', '5086', '2870', '242', '4646', '33'];
   // ex/ey/ez: pilot eye point in the model's own axes (X right, Y up, -Z forward), as shown in the labeler.
   // rx/ry/rz: rotation in degrees; 180/180/270 was found in GeoFS to give the right orientation.
   // dx/dy/dz: extra offset in GeoFS meters (X right, Y forward, Z up).
