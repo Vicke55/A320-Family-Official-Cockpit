@@ -1,4 +1,4 @@
-# GeoFS A320 Cockpit – Official 10.22
+# GeoFS A320 Cockpit – Official 
 
 A custom Airbus A320 cockpit modification for GeoFS, featuring a 3D cockpit model, interactive instrument displays and an onboard EFB (Electronic Flight Bag).
 
